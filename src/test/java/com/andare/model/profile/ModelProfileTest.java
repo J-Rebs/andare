@@ -14,7 +14,7 @@ class ModelProfileTest {
         HardwareProfile sixteenGb = new HardwareProfile(16L * HardwareProfile.BYTES_PER_GIB, 10, true);
         HardwareProfile thirtyTwoGb = new HardwareProfile(32L * HardwareProfile.BYTES_PER_GIB, 12, true);
 
-        assertEquals(ModelPreset.MINISTRAL_REASONING, ModelPreset.recommendedCoderFor(eightGbM2));
+        assertEquals(ModelPreset.MINISTRAL_PLANNER, ModelPreset.recommendedCoderFor(eightGbM2));
         assertEquals(ModelPreset.MELLUM, ModelPreset.recommendedCoderFor(sixteenGb));
         assertEquals(ModelPreset.CODESTRAL_22B, ModelPreset.recommendedCoderFor(thirtyTwoGb));
     }
@@ -26,10 +26,10 @@ class ModelProfileTest {
 
         ModelInferenceOptions ministral = registry.resolve(ModelPreset.MINISTRAL_PLANNER.modelId())
                 .inferenceOptions(ModelPreset.MINISTRAL_PLANNER.modelId(), eightGbM2);
-        assertEquals(4096, ministral.numCtx());
+        assertEquals(6144, ministral.numCtx());
         assertEquals(20, ministral.numGpu());
         assertEquals(4, ministral.numThread());
-        assertEquals(700, ministral.numPredict());
+        assertEquals(1600, ministral.numPredict());
 
         ModelInferenceOptions reasoning = registry.resolve(ModelPreset.MINISTRAL_REASONING.modelId())
                 .inferenceOptions(ModelPreset.MINISTRAL_REASONING.modelId(), eightGbM2);

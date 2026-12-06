@@ -141,7 +141,25 @@ public final class DualModelOrchestrator {
                 break;
             }
         }
-        return new PlanOutcome(CodingPlan.parseFromModelReply(task, finalText), gatheredExcerpts);
+        CodingPlan parsed = CodingPlan.parseFromModelReply(task, finalText);
+        if (finalText.contains("[TOOL_CALLS]") || (parsed.steps().isEmpty() && !gatheredExcerpts.isEmpty())) {
+            List<String> fallbackFiles = new ArrayList<>(parsed.targetFiles());
+            for (ToolExcerpt ex : gatheredExcerpts) {
+                for (String path : extractLoadedFilePaths(ex.content())) {
+                    if (!fallbackFiles.contains(path)) {
+                        fallbackFiles.add(path);
+                    }
+                }
+            }
+            parsed = new CodingPlan(
+                    task,
+                    fallbackFiles,
+                    parsed.relevantSymbols(),
+                    List.of("1. Implement the requested task using the inspected workspace files."),
+                    parsed.verifyTarget(),
+                    "");
+        }
+        return new PlanOutcome(parsed, gatheredExcerpts);
     }
 
     public String runCodeTask(

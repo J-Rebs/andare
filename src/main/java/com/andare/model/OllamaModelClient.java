@@ -415,6 +415,7 @@ public class OllamaModelClient implements ModelClient {
         StringBuilder fullReply = new StringBuilder();
         List<ToolCall> toolCalls = new ArrayList<>();
         ChatMetrics metrics = ChatMetrics.empty();
+        boolean inThinking = false;
 
         try (BufferedReader reader = new BufferedReader(
                 new InputStreamReader(bodyStream, StandardCharsets.UTF_8))) {
@@ -429,10 +430,24 @@ public class OllamaModelClient implements ModelClient {
                 }
                 if (chunk.has("message") && chunk.get("message").isJsonObject()) {
                     JsonObject msg = chunk.getAsJsonObject("message");
+                    if (msg.has("thinking") && !msg.get("thinking").isJsonNull()) {
+                        String thinkPiece = msg.get("thinking").getAsString();
+                        if (!thinkPiece.isEmpty() && tokenConsumer != null) {
+                            if (!inThinking) {
+                                inThinking = true;
+                                tokenConsumer.accept("[THINK]\n");
+                            }
+                            tokenConsumer.accept(thinkPiece);
+                        }
+                    }
                     if (msg.has("content") && !msg.get("content").isJsonNull()) {
                         String piece = msg.get("content").getAsString();
                         fullReply.append(piece);
                         if (!piece.isEmpty()) {
+                            if (inThinking && tokenConsumer != null) {
+                                inThinking = false;
+                                tokenConsumer.accept("\n[/THINK]\n");
+                            }
                             obs.onReplyChunk(piece);
                             if (tokenConsumer != null) {
                                 tokenConsumer.accept(piece);

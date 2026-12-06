@@ -26,8 +26,8 @@ The goal is simple: delegate routine coding, debugging, and codebase exploration
 
 | Preset | Model ID | Approx Size | Best For |
 | :--- | :--- | :--- | :--- |
-| `ministral` (Planner default) | `hf.co/mistralai/Ministral-3-3B-Instruct-2512-GGUF:Q4_K_M` | ~2.15 GB | Fast planning, tool routing, Helper Mode (Metal GPU) |
-| `ministral-reasoning` (8 GB Coder default) | `hf.co/mistralai/Ministral-3-3B-Reasoning-2512-GGUF:Q4_K_M` | ~2.00 GB | Fast 8 GB reasoning coder (~25–35 tok/s on Metal GPU, zero SSD swap) |
+| `ministral` (Planner & 8 GB Coder default) | `hf.co/mistralai/Ministral-3-3B-Instruct-2512-GGUF:Q4_K_M` | ~2.15 GB | Fast planning, coding, and Helper Mode on Metal GPU (0s swap) |
+| `ministral-reasoning` | `hf.co/mistralai/Ministral-3-3B-Reasoning-2512-GGUF:Q4_K_M` | ~2.00 GB | Optional reasoning coder on Metal GPU (streams `[THINK]` + edits) |
 | `codestral-local` | `hf.co/viniciusianni/Mamba-Codestral-7B-v0.1-Q4_K_M-GGUF` | ~3.86 GB | Local Mamba-Codestral 7B via CPU `mmap` (best with heavy apps closed on 8 GB) |
 | `mellum` (16 GB Coder default) | `hf.co/JetBrains/Mellum2.1-12B-A2.5B-Instruct-GGUF:MXFP4_MOE` | ~6.55 GB | JetBrains Mellum 2.1 MoE (2.5B active params) |
 | `mellum-thinking` | `hf.co/JetBrains/Mellum2.1-12B-A2.5B-Thinking-GGUF:MXFP4_MOE` | ~6.55 GB | Deeper step-by-step reasoning before coding |

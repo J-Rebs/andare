@@ -52,13 +52,13 @@ public final class ReadFileTool implements Tool {
 
     @Override
     public String describeAction(Map<String, String> arguments) {
-        String path = arguments == null ? "" : arguments.getOrDefault("path", "");
+        String path = arguments == null ? "" : arguments.getOrDefault("path", arguments.getOrDefault("file", ""));
         return "Read file " + path;
     }
 
     @Override
     public String execute(Map<String, String> arguments) throws IOException {
-        String rawPath = arguments == null ? "" : arguments.getOrDefault("path", "").trim();
+        String rawPath = arguments == null ? "" : arguments.getOrDefault("path", arguments.getOrDefault("file", "")).trim();
         Path file = guard.resolveExistingWithFuzzyMatch(rawPath);
         byte[] bytes = Files.readAllBytes(file);
         if (looksBinary(bytes)) {

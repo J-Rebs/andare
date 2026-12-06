@@ -2,6 +2,12 @@
 
 A concise running log of architectural changes, model presets, and local-inference findings as Andare evolves.
 
+## 2026-12-06 — Fix Empty Reasoning Replies, Stream `message.thinking`, & Default 8 GB to 0s-Swap `Ministral-3B-Instruct`
+- **Root cause of empty `Coder response:` (`ollama.log`)**: Ollama `0.40.21` puts `Ministral-3-3B-Reasoning` inner monologues into `message.thinking` rather than `message.content`; the model burned all `2200` tokens in `message.thinking` (`167.8 tok/s` prefill, `19.0 tok/s` decode) leaving `message.content` empty (`""`).
+- **Stream `message.thinking` (`OllamaModelClient`)**: Emits `message.thinking` wrapped in `[THINK]...[/THINK]` to `tokenConsumer` so reasoning models show live progress instead of a blank screen, while keeping `content` clean for `DiffParser`.
+- **0s-swap 8 GB default (`ModelPreset` + `MistralPlannerProfile`)**: Defaulted `<= 10 GiB` Coder to `MINISTRAL_PLANNER` (`Ministral-3-3B-Instruct`, `num_ctx=6144`, `num_predict=1600`, `20` Metal GPU layers) so `[PLAN]` -> `[CODE]` has zero model swap and zero hidden `thinking` token burn; `ministral-reasoning` remains available via `--coder-preset ministral-reasoning`.
+- **Planner fallback & `ReadFileTool` alias (`DualModelOrchestrator` + `ReadFileTool`)**: Synthesizes a clean `CodingPlan` from inspected files if Planner emits raw `[TOOL_CALLS]` text on wrap-up, and accepts `"file"` as an alias for `"path"` in `read_file`.
+
 ## 2026-12-06 — 20x Faster 8 GB Coding: Metal-Resident `Ministral-3B-Reasoning`, `[THINK]` Parser, & Bounded Planner
 - **Diagnosed 8 GB SSD swap-thrash bottleneck (`vm_stat` + `ollama.log`)**: With macOS + IDE consuming ~4.3 GiB of unified memory, `Mamba-Codestral-7B` (`4.37 GB` weights + `2 x 263.5 MiB` Mamba2 checkpoints = `~4.9 GB`) exceeded free physical RAM (~2.8 GiB), forcing `llama-server` down to `456 MB` RSS (`U+` disk page-in sleep: `9 tok/s` prefill = `295s`, `<1 tok/s` decode).
 - **Switched 8 GB default Coder to `ministral-reasoning` (`ModelPreset` + `MistralPlannerProfile`)**: Added `hf.co/mistralai/Ministral-3-3B-Reasoning-2512-GGUF:Q4_K_M` (`~2.00 GiB`) with `num_gpu=20` Metal offload, `num_ctx=6144`, `num_batch=256`, `num_predict=2200`, `temperature=0.15` — fitting 100% in physical RAM + Metal GPU (`~25–35 tok/s`, zero SSD swap) while keeping `codestral-local` (`num_gpu=0` + memory advisory) selectable via `--coder-preset codestral-local`.
