@@ -70,6 +70,7 @@ public final class DiffParser {
                 StringBuilder replace = new StringBuilder();
                 boolean inSearch = false;
                 boolean inReplace = false;
+                boolean seenReplaceEnd = false;
                 boolean completed = false;
 
                 while (i < lines.length) {
@@ -78,11 +79,12 @@ public final class DiffParser {
                     if ("<<<SEARCH".equals(curTrim)) {
                         inSearch = true;
                         inReplace = false;
-                    } else if ("===".equals(curTrim) && inSearch) {
+                    } else if (("===".equals(curTrim) || ">>>".equals(curTrim) || "-------".equals(curTrim)) && inSearch) {
                         inSearch = false;
                         inReplace = true;
                     } else if (">>>REPLACE".equals(curTrim)) {
                         inReplace = false;
+                        seenReplaceEnd = true;
                     } else if (">>>END".equals(curTrim)) {
                         completed = true;
                         i++;
@@ -94,7 +96,7 @@ public final class DiffParser {
                     }
                     i++;
                 }
-                if (completed && !path.isEmpty() && search.length() > 0) {
+                if ((completed || seenReplaceEnd) && !path.isEmpty() && search.length() > 0) {
                     edits.add(new ProposedEdit(path, search.toString(), replace.toString(), false));
                 }
             } else if (trimmed.startsWith("<<<NEW_FILE ")) {

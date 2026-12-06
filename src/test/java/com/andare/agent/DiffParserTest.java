@@ -79,4 +79,20 @@ class DiffParserTest {
         assertEquals("src/main/java/App.java", edits.get(0).path());
         assertEquals("    return 2;", edits.get(0).replace());
     }
+
+    @Test
+    void acceptsChevronSeparatorAndReplaceWithoutTrailingEnd() {
+        String output = """
+                <<<EDIT src/main/java/App.java
+                <<<SEARCH
+                    int x = 1;
+                >>>
+                    int x = 2;
+                >>>REPLACE
+                """;
+        List<ProposedEdit> edits = DiffParser.parse(output);
+        assertEquals(1, edits.size());
+        assertEquals("    int x = 1;", edits.get(0).search());
+        assertEquals("    int x = 2;", edits.get(0).replace());
+    }
 }
