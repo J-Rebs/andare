@@ -18,6 +18,7 @@ The goal is simple: delegate routine coding, debugging, and codebase exploration
 3. **First-Class Java Support Today, Extensible Tomorrow:** Powered by a `LanguagePack` SPI (`com.andare.lang.LanguagePack`) + `ServiceLoader`, with `JavaLanguagePack` built in for Maven, Gradle, Java 21 syntax, stack traces, `javac` diagnostics, and Surefire test failures.
 4. **Human-in-the-Loop Safety:** Every edit previews a colorized unified diff and asks `Allow? [y/N]`, keeps an `/undo` stack, guards against workspace path escapes, and requires `[y/N]` before running builds, tests, or shell commands.
 5. **Helper / Mentor Mode (`/helper`, `/explain`):** Strictly read-only mode (no edit tools attached) that builds a grounded study packet (source lines, imports, callers, matching unit test) and explains code segments to help you code on your own.
+6. **Explicit Scope Boundary (No Auto-Commits or Auto-Changelogs):** By design, Andare stops after `[y/N]`-approved edits and build/test verification. It does **not** automatically update project changelogs or create `git commit`s—leaving final diff review, changelog entries, and commits to you (or an outer assistant).
 
 ---
 
