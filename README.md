@@ -91,6 +91,7 @@ Switch presets anytime with `--coder-preset mellum` on startup or `/coder mellum
 
 - [docs/architecture.md](docs/architecture.md) — dual-model swap, `LanguagePack` SPI, Java parsers, diff/undo pipeline, and Helper Mode.
 - [docs/extending-languages.md](docs/extending-languages.md) — how to add Python, Go, Rust, or TypeScript via `LanguagePack`.
+- [docs/changelog.md](docs/changelog.md) — running log of architectural changes, model presets, and local-inference findings.
 
 Run the offline test suite anytime:
 
