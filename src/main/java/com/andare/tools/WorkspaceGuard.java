@@ -77,20 +77,7 @@ public final class WorkspaceGuard {
      * when a bare filename or partial path is supplied.
      */
     public Path resolveExistingWithFuzzyMatch(String rawPath) throws IOException {
-        Path direct = resolveInside(rawPath);
-        if (Files.exists(direct)) {
-            return direct;
-        }
-        String fileName = Path.of(rawPath.trim()).getFileName().toString();
-        List<Path> matches = new ArrayList<>();
-        try (var stream = Files.walk(workspaceRoot, 12)) {
-            stream.filter(Files::isRegularFile)
-                    .filter(p -> !isInsideIgnoredDir(workspaceRoot.relativize(p)))
-                    .filter(p -> p.getFileName().toString().equals(fileName)
-                            || workspaceRoot.relativize(p).toString().endsWith("/" + rawPath.trim()))
-                    .limit(6)
-                    .forEach(matches::add);
-        }
+        List<Path> matches = findExistingMatches(rawPath);
         if (matches.size() == 1) {
             return matches.get(0);
         }
@@ -102,6 +89,37 @@ public final class WorkspaceGuard {
             throw new IOException(sb.toString().trim());
         }
         throw new IOException("File not found in workspace: " + rawPath);
+    }
+
+    /**
+     * Finds existing files inside the workspace matching {@code rawPath} directly,
+     * by relative suffix (e.g. {@code com/acme/Foo.java} -> {@code src/main/java/com/acme/Foo.java}),
+     * or by filename.
+     */
+    public List<Path> findExistingMatches(String rawPath) throws IOException {
+        Path direct = resolveInside(rawPath);
+        if (Files.exists(direct)) {
+            return List.of(direct);
+        }
+        String normRaw = rawPath.trim().replace('\\', '/');
+        String fileName = Path.of(normRaw).getFileName().toString();
+        List<Path> suffixMatches = new ArrayList<>();
+        List<Path> nameMatches = new ArrayList<>();
+        try (var stream = Files.walk(workspaceRoot, 12)) {
+            stream.filter(Files::isRegularFile)
+                    .filter(p -> !isInsideIgnoredDir(workspaceRoot.relativize(p)))
+                    .forEach(p -> {
+                        String rel = workspaceRoot.relativize(p).toString().replace('\\', '/');
+                        if (rel.equals(normRaw) || rel.endsWith("/" + normRaw)) {
+                            if (suffixMatches.size() < 6) {
+                                suffixMatches.add(p);
+                            }
+                        } else if (p.getFileName().toString().equals(fileName) && nameMatches.size() < 6) {
+                            nameMatches.add(p);
+                        }
+                    });
+        }
+        return !suffixMatches.isEmpty() ? suffixMatches : nameMatches;
     }
 
     public String relativize(Path path) {

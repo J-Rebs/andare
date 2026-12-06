@@ -139,8 +139,7 @@ public final class AndareCli {
                 if (!ensureRuntimeAndModel(plannerModel)) {
                     return 1;
                 }
-                String out = explainer.explain(config.explainTarget(), plannerModel, CancellationToken.none());
-                printer.println(out);
+                explainer.explain(config.explainTarget(), plannerModel, CancellationToken.none());
                 return 0;
             }
 
@@ -150,8 +149,7 @@ public final class AndareCli {
                     return 1;
                 }
                 if (activeMode == AgentMode.HELPER) {
-                    String out = explainer.explain(fullTask, plannerModel, CancellationToken.none());
-                    printer.println(out);
+                    explainer.explain(fullTask, plannerModel, CancellationToken.none());
                 } else if (activeMode == AgentMode.PLAN) {
                     CodingPlan plan = orchestrator.runPlanOnly(fullTask, plannerModel, CancellationToken.none());
                     printer.println(plan.toCoderBrief());
@@ -266,8 +264,7 @@ public final class AndareCli {
                             }
                             runtimeChecked = true;
                         }
-                        String out = explainer.explain(arg, plannerModel, CancellationToken.none());
-                        printer.println(out);
+                        explainer.explain(arg, plannerModel, CancellationToken.none());
                     }
                     case "/plan" -> {
                         if (arg.isEmpty()) {
@@ -305,8 +302,7 @@ public final class AndareCli {
                 if (!ensureRuntimeAndModel(plannerModel)) {
                     continue;
                 }
-                String out = explainer.explain(trimmed, plannerModel, CancellationToken.none());
-                printer.println(out);
+                explainer.explain(trimmed, plannerModel, CancellationToken.none());
             } else if (activeMode == AgentMode.PLAN) {
                 if (!ensureRuntimeAndModel(plannerModel)) {
                     continue;

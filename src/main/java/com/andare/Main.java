@@ -37,7 +37,7 @@ public final class Main {
         String pipedStdin = readPipedStdinIfPresent();
         ModelClient client = ModelClientFactory.create(
                 config.provider(), config.host(), config.inferenceOverrides());
-        Path runtimeLog = config.projectDir().resolve(".andare/ollama.log");
+        Path runtimeLog = Path.of(System.getProperty("user.home"), ".andare", "ollama.log");
         LocalRuntime runtime = config.autoStartRuntime()
                 ? new OllamaLocalRuntime(runtimeLog)
                 : LocalRuntime.NOOP;

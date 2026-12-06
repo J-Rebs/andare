@@ -6,7 +6,9 @@ import com.andare.lang.SourceSymbol;
 import com.andare.lang.java.JavaSourceParser;
 import com.andare.model.CancellationToken;
 import com.andare.model.ChatMessage;
+import com.andare.model.ChatMetrics;
 import com.andare.model.ChatTurnResult;
+import com.andare.model.InferenceObserver;
 import com.andare.model.ModelClient;
 import com.andare.tools.ReadFileTool;
 import com.andare.tools.ReadSymbolTool;
@@ -21,8 +23,10 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Helper / Mentor Mode: builds a grounded study packet for a class, method, or
@@ -72,7 +76,9 @@ public final class CodeExplainer {
             raw = context.lastFocusedTarget();
         }
         if (raw.isEmpty()) {
-            return "Specify a class, method (Class#method), or file path to explain. Example: /explain Main or /explain ChatCli#handleUserMessage";
+            String hint = "Specify a class, method (Class#method), or file path to explain. Example: /explain Main or /explain ChatCli#handleUserMessage";
+            printer.warn(hint);
+            return hint;
         }
 
         printer.phaseBanner("HELPER", modelName);
@@ -87,10 +93,57 @@ public final class CodeExplainer {
 
         // Helper Mode strictly forbids write/exec tools (only read-only schemas if needed, or grounded packet directly).
         List<com.andare.model.ToolDefinition> readOnlyOnly = tools.definitions(false);
+        AtomicBoolean streamed = new AtomicBoolean(false);
+        InferenceObserver loadObserver = new InferenceObserver() {
+            private boolean announcedColdLoad = false;
+
+            @Override
+            public void onProcessingPrompt(boolean warmInMemory) {
+                if (!warmInMemory) {
+                    announcedColdLoad = true;
+                    printer.info("  (loading model into RAM...)");
+                }
+            }
+
+            @Override
+            public void onModelLoaded() {
+                if (announcedColdLoad) {
+                    printer.info("  (model loaded, processing prompt...)");
+                }
+            }
+        };
+
         ChatTurnResult result = client.withReplyBudget(1200)
-                .chatWithTools(modelName, messages, readOnlyOnly, piece -> {}, token);
+                .chatWithTools(
+                        modelName,
+                        messages,
+                        readOnlyOnly,
+                        piece -> {
+                            if (!piece.isEmpty()) {
+                                streamed.set(true);
+                                printer.writer().print(piece);
+                                printer.writer().flush();
+                            }
+                        },
+                        loadObserver,
+                        token);
 
         String reply = result.content();
+        if (streamed.get()) {
+            printer.writer().println();
+            printer.writer().flush();
+        } else {
+            printer.println(reply);
+        }
+        ChatMetrics metrics = result.metrics();
+        if (metrics != null && metrics.hasData()) {
+            printer.info(String.format(
+                    Locale.ROOT,
+                    "[helper: prompt %d tok -> wrote %d tok @ %.1f tok/s]",
+                    metrics.promptTokens(),
+                    metrics.outputTokens(),
+                    metrics.outputTokensPerSecond()));
+        }
         context.setLastFocusedTarget(raw);
         context.addTurn(ChatMessage.Role.USER, "Explain: " + raw);
         context.addTurn(ChatMessage.Role.ASSISTANT, reply);

@@ -2,6 +2,14 @@
 
 A concise running log of architectural changes, model presets, and local-inference findings as Andare evolves.
 
+## 2026-12-06 — Field-Test Fixes: Grounded Planner-to-Coder Handoff, Live Streaming, & Path Safety
+- **Carried Planner findings into Coder (`DualModelOrchestrator` + `CodingPlan`)**: Retained read-only tool excerpts (`read_symbol`, `read_file`, `search_code`, `analyze_log`) across the Planner-to-Coder swap, extracted qualified class/member symbols (`pkg.Class`, `Class#method`) from Planner outputs, and printed `Grounded context: ~N chars passed to coder.` before generation.
+- **Live token streaming & cold-load feedback (`DualModelOrchestrator` + `CodeExplainer` + `AndareCli`)**: Wired `InferenceObserver` cold-load notifications (`loading model into RAM...` -> `model loaded, processing prompt...`), live token streaming during `[CODE]` and `[HELPER]`, and `[coder: prompt N tok -> wrote M tok @ X.X tok/s]` receipts.
+- **Shadow-file protection & fuzzy edit resolution (`EditFileTool` + `WorkspaceGuard`)**: `<<<EDIT` resolves package-relative paths (`com/.../File.java`) to `src/main/java/...`, and `<<<NEW_FILE` refuses to create duplicate `.java` files outside `src/` when a matching class already exists under `src/`.
+- **Method outline on large classes (`ReadSymbolTool`)**: Appends `Methods in <Class>: ...` with line ranges when a class dump truncates at `MAX_CHARS`, helping the Planner target exact methods in large files like `ChatCli`.
+- **Clean target repos (`Main`)**: Moved `ollama.log` from `<project>/.andare/ollama.log` to `~/.andare/ollama.log`.
+- **Verification**: `mvn test` passing (`22/22` tests across 12 suites).
+
 ## 2026-12-06 — Initial Release: Local Dual-Model Java Coding Companion & Helper Mode
 
 ### 100% Local, Zero-API-Key Dual-Model Pipeline (`Ministral` + `Codestral` / `JetBrains Mellum`)

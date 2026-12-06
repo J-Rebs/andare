@@ -4,7 +4,9 @@ import com.andare.agent.DiffParser.ProposedEdit;
 import com.andare.lang.ProjectStructure;
 import com.andare.model.CancellationToken;
 import com.andare.model.ChatMessage;
+import com.andare.model.ChatMetrics;
 import com.andare.model.ChatTurnResult;
+import com.andare.model.InferenceObserver;
 import com.andare.model.ModelClient;
 import com.andare.model.ToolCall;
 import com.andare.model.ToolDefinition;
@@ -20,9 +22,11 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Coordinates the Planner (Ministral) and Coder (Codestral / JetBrains Mellum)
@@ -32,6 +36,8 @@ public final class DualModelOrchestrator {
 
     private static final int MAX_PLANNER_TOOL_ROUNDS = 4;
     private static final int MAX_REPAIR_ATTEMPTS = 2;
+    private static final int MAX_EXCERPT_CHARS = 1800;
+    private static final int MAX_CODER_CONTEXT_CHARS = 6500;
 
     private final ModelClient client;
     private final SessionContext context;
@@ -55,7 +61,14 @@ public final class DualModelOrchestrator {
         this.printer = printer;
     }
 
+    private record PlanOutcome(CodingPlan plan, List<String> gatheredToolExcerpts) {}
+
     public CodingPlan runPlanOnly(String task, String plannerModel, CancellationToken token) throws IOException {
+        return runPlanWithFindings(task, plannerModel, token).plan();
+    }
+
+    private PlanOutcome runPlanWithFindings(String task, String plannerModel, CancellationToken token)
+            throws IOException {
         printer.phaseBanner("PLAN", plannerModel);
         ProjectStructure structure = context.structure();
         String systemPrompt = buildPlannerSystemPrompt(structure);
@@ -74,10 +87,13 @@ public final class DualModelOrchestrator {
         messages.add(ChatMessage.of(ChatMessage.Role.USER, userPrompt.toString()));
 
         List<ToolDefinition> readOnlyDefs = tools.definitions(false);
+        List<String> gatheredExcerpts = new ArrayList<>();
+        InferenceObserver loadObserver = createLoadObserver();
         String finalText = "";
+
         for (int round = 0; round < MAX_PLANNER_TOOL_ROUNDS; round++) {
             ChatTurnResult res = client.chatWithTools(
-                    plannerModel, messages, readOnlyDefs, piece -> {}, token);
+                    plannerModel, messages, readOnlyDefs, piece -> {}, loadObserver, token);
             if (!res.hasToolCalls()) {
                 finalText = res.content();
                 break;
@@ -86,14 +102,22 @@ public final class DualModelOrchestrator {
             for (ToolCall tc : res.toolCalls()) {
                 String toolOut = executeReadOnlyTool(tc);
                 messages.add(ChatMessage.toolResult("[" + tc.name() + "]\n" + toolOut));
+                if (!"project_structure".equals(tc.name())
+                        && !toolOut.startsWith("Tool error")
+                        && !toolOut.startsWith("Symbol not found")) {
+                    String capped = toolOut.length() > MAX_EXCERPT_CHARS
+                            ? toolOut.substring(0, MAX_EXCERPT_CHARS) + "\n...(excerpt truncated)"
+                            : toolOut;
+                    gatheredExcerpts.add(capped);
+                }
             }
             if (round == MAX_PLANNER_TOOL_ROUNDS - 1) {
                 ChatTurnResult wrapUp = client.chatWithTools(
-                        plannerModel, messages, List.of(), piece -> {}, token);
+                        plannerModel, messages, List.of(), piece -> {}, loadObserver, token);
                 finalText = wrapUp.content();
             }
         }
-        return CodingPlan.parseFromModelReply(task, finalText);
+        return new PlanOutcome(CodingPlan.parseFromModelReply(task, finalText), gatheredExcerpts);
     }
 
     public String runCodeTask(
@@ -104,18 +128,14 @@ public final class DualModelOrchestrator {
             CancellationToken token) throws IOException {
         boolean sameModel = plannerModel.equalsIgnoreCase(coderModel);
 
-        CodingPlan plan;
-        if (sameModel) {
-            plan = runPlanOnly(task, plannerModel, token);
-        } else {
-            plan = runPlanOnly(task, plannerModel, token);
-            if (sequentialSwap) {
-                printer.info("Unloading planner '" + plannerModel + "' to free RAM for coder...");
-                try {
-                    client.unloadModel(plannerModel);
-                } catch (IOException ignored) {
-                    // Best-effort unload before loading coder.
-                }
+        PlanOutcome outcome = runPlanWithFindings(task, plannerModel, token);
+        CodingPlan plan = outcome.plan();
+        if (!sameModel && sequentialSwap) {
+            printer.info("Unloading planner '" + plannerModel + "' to free RAM for coder...");
+            try {
+                client.unloadModel(plannerModel);
+            } catch (IOException ignored) {
+                // Best-effort unload before loading coder.
             }
         }
 
@@ -125,7 +145,9 @@ public final class DualModelOrchestrator {
 
         try {
             printer.phaseBanner("CODE", coderModel);
-            String groundedFiles = gatherGroundedContext(plan);
+            String groundedFiles = gatherGroundedContext(plan, outcome.gatheredToolExcerpts());
+            printer.info("Grounded context: ~" + groundedFiles.length() + " chars passed to coder.");
+
             List<ChatMessage> coderMessages = new ArrayList<>();
             coderMessages.add(ChatMessage.of(ChatMessage.Role.SYSTEM, buildCoderSystemPrompt()));
 
@@ -144,29 +166,52 @@ public final class DualModelOrchestrator {
             StringBuilder summary = new StringBuilder();
             summary.append("Plan:\n").append(plan.toCoderBrief()).append("\n\n");
 
+            InferenceObserver coderObserver = createLoadObserver();
             for (int attempt = 0; attempt <= MAX_REPAIR_ATTEMPTS; attempt++) {
                 if (token != null && token.isCancelled()) {
                     break;
                 }
+                AtomicBoolean streamed = new AtomicBoolean(false);
                 ChatTurnResult coderTurn = client.withReplyBudget(1800)
-                        .chatWithTools(coderModel, coderMessages, List.of(), piece -> {}, token);
+                        .chatWithTools(
+                                coderModel,
+                                coderMessages,
+                                List.of(),
+                                piece -> {
+                                    if (!piece.isEmpty()) {
+                                        streamed.set(true);
+                                        printer.writer().print(piece);
+                                        printer.writer().flush();
+                                    }
+                                },
+                                coderObserver,
+                                token);
                 String coderReply = coderTurn.content();
+                if (streamed.get()) {
+                    printer.writer().println();
+                    printer.writer().flush();
+                }
+                printMetricsIfPresent("coder", coderTurn.metrics());
                 coderMessages.add(ChatMessage.of(ChatMessage.Role.ASSISTANT, coderReply));
 
                 List<ProposedEdit> edits = DiffParser.parse(coderReply);
                 if (edits.isEmpty()) {
-                    summary.append("Coder response:\n").append(coderReply).append('\n');
+                    if (!streamed.get()) {
+                        summary.append("Coder response:\n").append(coderReply).append('\n');
+                    } else {
+                        summary.append("No <<<EDIT blocks emitted.\n");
+                    }
                     break;
                 }
 
                 int appliedCount = 0;
                 for (ProposedEdit edit : edits) {
                     try {
-                        String outcome = editTool.applyDirect(
+                        String outcomeText = editTool.applyDirect(
                                 edit.path(), edit.search(), edit.replace(), edit.newFile());
-                        printer.info(outcome);
-                        summary.append("- ").append(outcome).append('\n');
-                        if (outcome.startsWith("Applied edit")) {
+                        printer.info(outcomeText);
+                        summary.append("- ").append(outcomeText).append('\n');
+                        if (outcomeText.startsWith("Applied edit")) {
                             appliedCount++;
                         }
                     } catch (IOException e) {
@@ -217,6 +262,39 @@ public final class DualModelOrchestrator {
         }
     }
 
+    private InferenceObserver createLoadObserver() {
+        return new InferenceObserver() {
+            private boolean announcedColdLoad = false;
+
+            @Override
+            public void onProcessingPrompt(boolean warmInMemory) {
+                if (!warmInMemory) {
+                    announcedColdLoad = true;
+                    printer.info("  (loading model into RAM...)");
+                }
+            }
+
+            @Override
+            public void onModelLoaded() {
+                if (announcedColdLoad) {
+                    printer.info("  (model loaded, processing prompt...)");
+                }
+            }
+        };
+    }
+
+    private void printMetricsIfPresent(String label, ChatMetrics metrics) {
+        if (metrics != null && metrics.hasData()) {
+            printer.info(String.format(
+                    Locale.ROOT,
+                    "[%s: prompt %d tok -> wrote %d tok @ %.1f tok/s]",
+                    label,
+                    metrics.promptTokens(),
+                    metrics.outputTokens(),
+                    metrics.outputTokensPerSecond()));
+        }
+    }
+
     private String executeReadOnlyTool(ToolCall tc) {
         Optional<Tool> maybe = tools.find(tc.name());
         if (maybe.isEmpty()) {
@@ -234,14 +312,14 @@ public final class DualModelOrchestrator {
         }
     }
 
-    private String gatherGroundedContext(CodingPlan plan) {
+    private String gatherGroundedContext(CodingPlan plan, List<String> plannerExcerpts) {
         StringBuilder sb = new StringBuilder();
         Set<String> seenFiles = new LinkedHashSet<>();
 
         Optional<Tool> readFile = tools.find("read_file");
         if (readFile.isPresent() && readFile.get() instanceof ReadFileTool rf) {
             for (String path : plan.targetFiles()) {
-                if (seenFiles.size() >= 4 || sb.length() > 6000) {
+                if (seenFiles.size() >= 4 || sb.length() >= MAX_CODER_CONTEXT_CHARS) {
                     break;
                 }
                 if (!seenFiles.add(path)) {
@@ -259,16 +337,40 @@ public final class DualModelOrchestrator {
         Optional<Tool> readSym = tools.find("read_symbol");
         if (readSym.isPresent() && readSym.get() instanceof ReadSymbolTool rs) {
             for (String sym : plan.relevantSymbols()) {
-                if (sb.length() > 7500) {
+                if (sb.length() >= MAX_CODER_CONTEXT_CHARS) {
                     break;
                 }
                 try {
                     String out = rs.execute(Map.of("symbol", sym));
                     if (!out.startsWith("Symbol not found")) {
-                        sb.append(out).append("\n---\n");
+                        String header = out.split("\n", 2)[0];
+                        if (sb.indexOf(header) < 0) {
+                            sb.append(out).append("\n---\n");
+                        }
                     }
                 } catch (IOException ignored) {
                     // Ignore missing symbols.
+                }
+            }
+        }
+
+        if (plannerExcerpts != null) {
+            for (String excerpt : plannerExcerpts) {
+                if (sb.length() >= MAX_CODER_CONTEXT_CHARS) {
+                    break;
+                }
+                String firstLine = excerpt.split("\n", 2)[0].trim();
+                if (!firstLine.isEmpty() && sb.indexOf(firstLine) >= 0) {
+                    continue;
+                }
+                int remaining = MAX_CODER_CONTEXT_CHARS - sb.length();
+                if (remaining < 200) {
+                    break;
+                }
+                if (excerpt.length() > remaining) {
+                    sb.append(excerpt, 0, remaining).append("\n...(truncated)\n---\n");
+                } else {
+                    sb.append(excerpt).append("\n---\n");
                 }
             }
         }
@@ -311,9 +413,10 @@ public final class DualModelOrchestrator {
                 >>>END
 
                 Rules:
-                - Quote exact existing lines inside <<<SEARCH (never invent code that is not in the file).
+                - Always use real workspace paths under src/main/java/ or src/test/java/ shown in Current Workspace Source.
+                - Never use placeholder comments like "// Replace with actual..." or invent stub classes.
+                - Quote exact existing lines inside <<<SEARCH.
                 - Keep edits minimal, well-documented, and preserve unrelated code.
-                - If no edits are needed, explain briefly without empty blocks.
                 """;
     }
 }

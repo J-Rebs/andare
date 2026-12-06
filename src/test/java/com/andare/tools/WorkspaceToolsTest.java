@@ -51,4 +51,26 @@ class WorkspaceToolsTest {
         assertTrue(logOut.contains("IllegalStateException"));
         assertTrue(logOut.contains("Greeter.java:4"));
     }
+
+    @Test
+    void readSymbolIncludesMethodOutlineWhenLargeClassTruncates(@TempDir Path root) throws IOException {
+        Path pkg = root.resolve("src/main/java/com/acme");
+        Files.createDirectories(pkg);
+        StringBuilder bigClass = new StringBuilder("package com.acme;\npublic class BigCli {\n");
+        for (int i = 0; i < 15; i++) {
+            bigClass.append("    public void step").append(i).append("() {\n");
+            for (int ln = 0; ln < 6; ln++) {
+                bigClass.append("        System.out.println(\"padding line for symbol truncation check ").append(ln).append("\");\n");
+            }
+            bigClass.append("    }\n");
+        }
+        bigClass.append("    public void handleSlashCommand() {}\n}\n");
+        Files.writeString(pkg.resolve("BigCli.java"), bigClass.toString());
+
+        WorkspaceGuard guard = new WorkspaceGuard(root);
+        String out = new ReadSymbolTool(guard, new JavaLanguagePack()).execute(Map.of("symbol", "BigCli"));
+        assertTrue(out.contains("truncated at"));
+        assertTrue(out.contains("Methods in BigCli:"));
+        assertTrue(out.contains("handleSlashCommand"));
+    }
 }

@@ -79,7 +79,7 @@ public final class EditFileTool implements Tool {
         String replace = arguments == null ? "" : arguments.getOrDefault("replace", "");
         String mode = arguments == null ? "replace" : arguments.getOrDefault("mode", "replace").trim();
 
-        Path target = guard.resolveInside(rawPath);
+        Path target = resolveTargetPath(rawPath, mode);
         boolean exists = Files.exists(target);
         String oldContent = exists ? Files.readString(target, StandardCharsets.UTF_8) : "";
         String newContent = computeNewContent(target, exists, oldContent, search, replace, mode);
@@ -109,6 +109,38 @@ public final class EditFileTool implements Tool {
                 "search", search == null ? "" : search,
                 "replace", replace == null ? "" : replace,
                 "mode", isNewFile ? "new" : "replace"));
+    }
+
+    private Path resolveTargetPath(String rawPath, String mode) throws IOException {
+        Path direct = guard.resolveInside(rawPath);
+        if ("new".equalsIgnoreCase(mode)) {
+            if (!Files.exists(direct) && rawPath.trim().endsWith(".java")) {
+                String directRel = guard.relativize(direct).replace('\\', '/');
+                if (!directRel.startsWith("src/")) {
+                    List<Path> existing = guard.findExistingMatches(rawPath);
+                    if (existing.size() == 1) {
+                        String existingRel = guard.relativize(existing.get(0)).replace('\\', '/');
+                        if (existingRel.startsWith("src/")) {
+                            throw new IOException("Refusing to create duplicate file '" + rawPath
+                                    + "' outside src/: existing file found at '" + existingRel
+                                    + "'. Use <<<EDIT " + existingRel + " instead.");
+                        }
+                    }
+                }
+            }
+            return direct;
+        }
+        if (Files.exists(direct)) {
+            return direct;
+        }
+        List<Path> matches = guard.findExistingMatches(rawPath);
+        if (matches.size() == 1) {
+            return matches.get(0);
+        }
+        if (matches.size() > 1) {
+            return guard.resolveExistingWithFuzzyMatch(rawPath);
+        }
+        return direct;
     }
 
     public static String computeNewContent(

@@ -68,4 +68,27 @@ class EditFileToolTest {
                 () -> tool.applyDirect("Dup.java", "return 0;", "return 1;", false));
         assertTrue(ex.getMessage().contains("Ambiguous"));
     }
+
+    @Test
+    void fuzzyResolvesReplaceToSrcAndBlocksShadowNewFileOutsideSrc(@TempDir Path root) throws IOException {
+        Path srcFile = root.resolve("src/main/java/com/acme/Router.java");
+        Files.createDirectories(srcFile.getParent());
+        Files.writeString(srcFile, "package com.acme;\npublic class Router {\n    int mode() { return 1; }\n}\n");
+
+        WorkspaceGuard guard = new WorkspaceGuard(root);
+        EditFileTool tool = new EditFileTool(guard, new UndoHistory(), (t, d, w) -> true, false);
+
+        // Creating a shadow file outside src/ must be blocked with a clear hint
+        IOException shadowEx = assertThrows(IOException.class,
+                () -> tool.applyDirect("com/acme/Router.java", "", "class Router {}", true));
+        assertTrue(shadowEx.getMessage().contains("Refusing to create duplicate file"));
+        assertTrue(shadowEx.getMessage().contains("src/main/java/com/acme/Router.java"));
+        assertFalse(Files.exists(root.resolve("com/acme/Router.java")));
+
+        // Editing with package-relative path resolves to the real src/main/java file
+        String res = tool.applyDirect("com/acme/Router.java", "    int mode() { return 1; }",
+                "    int mode() { return 2; }", false);
+        assertTrue(res.contains("src/main/java/com/acme/Router.java"));
+        assertTrue(Files.readString(srcFile).contains("return 2;"));
+    }
 }

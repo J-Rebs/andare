@@ -20,7 +20,7 @@ public record CodingPlan(
     private static final Pattern FILE_PATH_PATTERN =
             Pattern.compile("([A-Za-z0-9_./-]+\\.(?:java|xml|gradle|kts|properties|yaml|yml|md|txt))");
     private static final Pattern SYMBOL_PATTERN =
-            Pattern.compile("\\b([A-Z][A-Za-z0-9_]*(?:#[a-zA-Z0-9_]+)?)\\b");
+            Pattern.compile("\\b((?:[a-z_][a-z0-9_]*\\.)*[A-Z][A-Za-z0-9_]*(?:#[a-zA-Z0-9_]+)?)\\b");
 
     public CodingPlan {
         goal = goal == null ? "" : goal;
@@ -51,11 +51,13 @@ public record CodingPlan(
                 verify = trimmed.substring(trimmed.indexOf(':') + 1).trim();
             } else if (lower.startsWith("files:") || lower.startsWith("target files:")) {
                 extractMatches(FILE_PATH_PATTERN, trimmed, files);
+                extractMatches(SYMBOL_PATTERN, trimmed, symbols);
             } else if (lower.startsWith("symbols:")) {
                 extractMatches(SYMBOL_PATTERN, trimmed, symbols);
             } else if (trimmed.matches("^\\d+[.)]\\s+.*") || trimmed.startsWith("- ")) {
                 steps.add(trimmed);
                 extractMatches(FILE_PATH_PATTERN, trimmed, files);
+                extractQualifiedOrMemberSymbols(trimmed, symbols);
             } else {
                 extractMatches(FILE_PATH_PATTERN, trimmed, files);
             }
@@ -84,6 +86,16 @@ public record CodingPlan(
             sb.append("Verification Target: ").append(verifyTarget).append('\n');
         }
         return sb.toString().trim();
+    }
+
+    private static void extractQualifiedOrMemberSymbols(String text, List<String> dest) {
+        Matcher m = SYMBOL_PATTERN.matcher(text);
+        while (m.find()) {
+            String val = m.group(1);
+            if ((val.contains(".") || val.contains("#")) && !dest.contains(val)) {
+                dest.add(val);
+            }
+        }
     }
 
     private static void extractMatches(Pattern pattern, String text, List<String> dest) {

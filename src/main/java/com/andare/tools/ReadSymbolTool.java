@@ -99,14 +99,31 @@ public final class ReadSymbolTool implements Tool {
 
         int start = Math.max(1, primary.startLine());
         int end = Math.min(lines.size(), primary.endLine());
+        boolean truncated = false;
         for (int ln = start; ln <= end; ln++) {
             String row = String.format("%4d | %s\n", ln, lines.get(ln - 1));
             if (sb.length() + row.length() > MAX_CHARS) {
                 sb.append("... (truncated at ").append(MAX_CHARS)
                         .append(" chars; use read_file with start_line=").append(ln).append(" to continue)\n");
+                truncated = true;
                 break;
             }
             sb.append(row);
+        }
+        if (truncated && primary.isType()) {
+            List<SourceSymbol> fileSymbols = languagePack.parseFile(primary.file(), fileContent);
+            List<String> methodOutline = new ArrayList<>();
+            for (SourceSymbol sym : fileSymbols) {
+                if (sym.isCallable()
+                        && sym.parentType().equals(primary.name())
+                        && methodOutline.size() < 25) {
+                    methodOutline.add(sym.name() + " (L" + sym.startLine() + "-" + sym.endLine() + ")");
+                }
+            }
+            if (!methodOutline.isEmpty()) {
+                sb.append("Methods in ").append(primary.name()).append(": ")
+                        .append(String.join(", ", methodOutline)).append('\n');
+            }
         }
         return sb.toString();
     }
