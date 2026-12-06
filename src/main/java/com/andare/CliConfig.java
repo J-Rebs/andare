@@ -92,7 +92,7 @@ public record CliConfig(
                     ModelPreset p = ModelPreset.fromId(val)
                             .orElseThrow(() -> new IllegalArgumentException(
                                     "Unknown --coder-preset '" + val
-                                            + "' (expected: codestral-local, mellum, mellum-thinking, codestral-22b)"));
+                                            + "' (expected: ministral-reasoning, codestral-local, mellum, mellum-thinking, codestral-22b)"));
                     coder = p.modelId();
                     presetName = p.presetId();
                 }
@@ -178,7 +178,7 @@ public record CliConfig(
 
                 LOCAL MODELS (100%% LOCAL, ZERO API KEYS):
                   --planner-model <name>       Fast planner & helper model (default: Ministral 3B)
-                  --coder-preset <preset>      codestral-local | mellum | mellum-thinking | codestral-22b
+                  --coder-preset <preset>      ministral-reasoning | codestral-local | mellum | mellum-thinking | codestral-22b
                   --coder-model <name>         Custom local Ollama/GGUF coder model ID
                   --single-model <name>        Use one local model for both planning and coding
                   --provider <ollama|openai-compatible>  Local backend provider (default: ollama)

@@ -90,5 +90,11 @@ class EditFileToolTest {
                 "    int mode() { return 2; }", false);
         assertTrue(res.contains("src/main/java/com/acme/Router.java"));
         assertTrue(Files.readString(srcFile).contains("return 2;"));
+
+        // Editing with a dot-qualified class name (com.acme.Router) also resolves cleanly
+        String dotRes = tool.applyDirect("com.acme.Router", "    int mode() { return 2; }",
+                "    int mode() { return 3; }", false);
+        assertTrue(dotRes.contains("src/main/java/com/acme/Router.java"));
+        assertTrue(Files.readString(srcFile).contains("return 3;"));
     }
 }

@@ -2,6 +2,7 @@ package com.andare.agent;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.regex.Pattern;
 
 /**
  * Parses structured edit and new-file blocks emitted by the Coder model:
@@ -28,13 +29,35 @@ public final class DiffParser {
 
     public record ProposedEdit(String path, String search, String replace, boolean newFile) {}
 
+    private static final Pattern CLOSED_THINK_BLOCK =
+            Pattern.compile("(?is)\\[THINK].*?\\[/THINK]|<think>.*?</think>");
+    private static final Pattern UNCLOSED_THINK_BLOCK =
+            Pattern.compile("(?is)(?:\\[THINK]|<think>).*$");
+
     private DiffParser() {}
+
+    /**
+     * Strips reasoning model scratchpads ({@code [THINK]...[/THINK]} and
+     * {@code <think>...</think>}) so draft code inside inner monologues is never
+     * parsed as a live workspace edit.
+     */
+    public static String stripThinkingBlocks(String modelOutput) {
+        if (modelOutput == null || modelOutput.isEmpty()) {
+            return "";
+        }
+        String withoutClosed = CLOSED_THINK_BLOCK.matcher(modelOutput).replaceAll("");
+        return UNCLOSED_THINK_BLOCK.matcher(withoutClosed).replaceAll("");
+    }
 
     public static List<ProposedEdit> parse(String modelOutput) {
         if (modelOutput == null || modelOutput.isBlank()) {
             return List.of();
         }
-        String[] lines = modelOutput.replace("\r\n", "\n").split("\n", -1);
+        String cleaned = stripThinkingBlocks(modelOutput);
+        if (cleaned.isBlank()) {
+            return List.of();
+        }
+        String[] lines = cleaned.replace("\r\n", "\n").split("\n", -1);
         List<ProposedEdit> edits = new ArrayList<>();
 
         int i = 0;

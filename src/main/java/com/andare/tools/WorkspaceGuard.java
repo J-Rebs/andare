@@ -97,12 +97,15 @@ public final class WorkspaceGuard {
      * or by filename.
      */
     public List<Path> findExistingMatches(String rawPath) throws IOException {
-        Path direct = resolveInside(rawPath);
+        String cleanedRaw = stripSymbolAnchor(rawPath);
+        Path direct = resolveInside(cleanedRaw);
         if (Files.exists(direct)) {
             return List.of(direct);
         }
-        String normRaw = rawPath.trim().replace('\\', '/');
-        String fileName = Path.of(normRaw).getFileName().toString();
+        String normRaw = cleanedRaw.replace('\\', '/');
+        String javaSlashAlt = toJavaSlashCandidate(normRaw);
+        String effectiveTarget = !javaSlashAlt.isEmpty() ? javaSlashAlt : normRaw;
+        String fileName = Path.of(effectiveTarget).getFileName().toString();
         List<Path> suffixMatches = new ArrayList<>();
         List<Path> nameMatches = new ArrayList<>();
         try (var stream = Files.walk(workspaceRoot, 12)) {
@@ -110,7 +113,9 @@ public final class WorkspaceGuard {
                     .filter(p -> !isInsideIgnoredDir(workspaceRoot.relativize(p)))
                     .forEach(p -> {
                         String rel = workspaceRoot.relativize(p).toString().replace('\\', '/');
-                        if (rel.equals(normRaw) || rel.endsWith("/" + normRaw)) {
+                        if (rel.equals(normRaw) || rel.endsWith("/" + normRaw)
+                                || (!javaSlashAlt.isEmpty()
+                                        && (rel.equals(javaSlashAlt) || rel.endsWith("/" + javaSlashAlt)))) {
                             if (suffixMatches.size() < 6) {
                                 suffixMatches.add(p);
                             }
@@ -120,6 +125,35 @@ public final class WorkspaceGuard {
                     });
         }
         return !suffixMatches.isEmpty() ? suffixMatches : nameMatches;
+    }
+
+    private static String stripSymbolAnchor(String rawPath) {
+        if (rawPath == null) {
+            return "";
+        }
+        String trimmed = rawPath.trim();
+        int hash = trimmed.indexOf('#');
+        return hash > 0 ? trimmed.substring(0, hash).trim() : trimmed;
+    }
+
+    private static String toJavaSlashCandidate(String normRaw) {
+        if (normRaw.contains("/") || !normRaw.contains(".")) {
+            return "";
+        }
+        String lower = normRaw.toLowerCase();
+        for (String ext : List.of(".xml", ".gradle", ".kts", ".md", ".properties", ".yml", ".yaml", ".txt", ".json")) {
+            if (lower.endsWith(ext)) {
+                return "";
+            }
+        }
+        if (lower.endsWith(".java")) {
+            String withoutExt = normRaw.substring(0, normRaw.length() - 5);
+            if (withoutExt.contains(".")) {
+                return withoutExt.replace('.', '/') + ".java";
+            }
+            return "";
+        }
+        return normRaw.replace('.', '/') + ".java";
     }
 
     public String relativize(Path path) {

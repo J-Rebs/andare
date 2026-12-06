@@ -34,7 +34,7 @@ public final class CodestralLocalProfile implements ModelProfile {
                     true,
                     "2m",
                     CODER_TEMPERATURE,
-                    1800);
+                    1400);
         }
         if (hardware.isModerateMemory()) {
             return new ModelInferenceOptions(

@@ -20,6 +20,7 @@ import com.andare.ui.TerminalPrinter;
 
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
@@ -29,15 +30,16 @@ import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
- * Coordinates the Planner (Ministral) and Coder (Codestral / JetBrains Mellum)
- * models sequentially so they never compete for memory on 8 GB machines.
+ * Coordinates the Planner (Ministral 3B Instruct) and Coder (Ministral 3B Reasoning,
+ * Codestral, or JetBrains Mellum) models sequentially so they never compete for memory.
  */
 public final class DualModelOrchestrator {
 
-    private static final int MAX_PLANNER_TOOL_ROUNDS = 4;
+    private static final int MAX_PLANNER_TOOL_ROUNDS = 3;
+    private static final int MAX_PLANNER_TOOL_CALLS = 5;
     private static final int MAX_REPAIR_ATTEMPTS = 2;
-    private static final int MAX_EXCERPT_CHARS = 1800;
-    private static final int MAX_CODER_CONTEXT_CHARS = 6500;
+    private static final int MAX_EXCERPT_CHARS = 1400;
+    private static final int MAX_CODER_CONTEXT_CHARS = 3600;
 
     private final ModelClient client;
     private final SessionContext context;
@@ -61,7 +63,9 @@ public final class DualModelOrchestrator {
         this.printer = printer;
     }
 
-    private record PlanOutcome(CodingPlan plan, List<String> gatheredToolExcerpts) {}
+    private record ToolExcerpt(String toolName, String content) {}
+
+    private record PlanOutcome(CodingPlan plan, List<ToolExcerpt> gatheredExcerpts) {}
 
     public CodingPlan runPlanOnly(String task, String plannerModel, CancellationToken token) throws IOException {
         return runPlanWithFindings(task, plannerModel, token).plan();
@@ -79,42 +83,62 @@ public final class DualModelOrchestrator {
             messages.add(turn);
         }
         StringBuilder userPrompt = new StringBuilder();
-        String pinned = context.formatPinnedBrief(2200);
+        String pinned = context.formatPinnedBrief(1600);
         if (!pinned.isEmpty()) {
             userPrompt.append("Pinned context:\n").append(pinned).append("\n\n");
         }
         userPrompt.append("Task: ").append(task);
         messages.add(ChatMessage.of(ChatMessage.Role.USER, userPrompt.toString()));
 
-        List<ToolDefinition> readOnlyDefs = tools.definitions(false);
-        List<String> gatheredExcerpts = new ArrayList<>();
+        // Project structure is already embedded in the system prompt; omit project_structure tool
+        // so the Planner spends its bounded tool budget inspecting actual symbols/files.
+        List<ToolDefinition> plannerToolDefs = tools.definitions(false).stream()
+                .filter(d -> !"project_structure".equals(d.name()))
+                .toList();
+
+        List<ToolExcerpt> gatheredExcerpts = new ArrayList<>();
+        Set<String> seenCalls = new HashSet<>();
         InferenceObserver loadObserver = createLoadObserver();
         String finalText = "";
+        int executedToolCalls = 0;
 
         for (int round = 0; round < MAX_PLANNER_TOOL_ROUNDS; round++) {
             ChatTurnResult res = client.chatWithTools(
-                    plannerModel, messages, readOnlyDefs, piece -> {}, loadObserver, token);
+                    plannerModel, messages, plannerToolDefs, piece -> {}, loadObserver, token);
             if (!res.hasToolCalls()) {
                 finalText = res.content();
                 break;
             }
             messages.add(ChatMessage.assistantToolCalls(res.content(), res.toolCalls()));
             for (ToolCall tc : res.toolCalls()) {
+                if (executedToolCalls >= MAX_PLANNER_TOOL_CALLS) {
+                    messages.add(ChatMessage.toolResult(
+                            "[tool budget reached — summarize your plan now using gathered context]"));
+                    break;
+                }
+                String sig = tc.name() + ":" + tc.arguments();
+                if (!seenCalls.add(sig)) {
+                    messages.add(ChatMessage.toolResult("[duplicate call skipped]"));
+                    continue;
+                }
                 String toolOut = executeReadOnlyTool(tc);
+                executedToolCalls++;
                 messages.add(ChatMessage.toolResult("[" + tc.name() + "]\n" + toolOut));
                 if (!"project_structure".equals(tc.name())
                         && !toolOut.startsWith("Tool error")
-                        && !toolOut.startsWith("Symbol not found")) {
+                        && !toolOut.startsWith("Symbol not found")
+                        && !toolOut.startsWith("No matches found")) {
                     String capped = toolOut.length() > MAX_EXCERPT_CHARS
                             ? toolOut.substring(0, MAX_EXCERPT_CHARS) + "\n...(excerpt truncated)"
                             : toolOut;
-                    gatheredExcerpts.add(capped);
+                    gatheredExcerpts.add(new ToolExcerpt(tc.name(), capped));
                 }
             }
-            if (round == MAX_PLANNER_TOOL_ROUNDS - 1) {
+            if (round == MAX_PLANNER_TOOL_ROUNDS - 1 || executedToolCalls >= MAX_PLANNER_TOOL_CALLS) {
                 ChatTurnResult wrapUp = client.chatWithTools(
                         plannerModel, messages, List.of(), piece -> {}, loadObserver, token);
                 finalText = wrapUp.content();
+                break;
             }
         }
         return new PlanOutcome(CodingPlan.parseFromModelReply(task, finalText), gatheredExcerpts);
@@ -145,15 +169,27 @@ public final class DualModelOrchestrator {
 
         try {
             printer.phaseBanner("CODE", coderModel);
-            String groundedFiles = gatherGroundedContext(plan, outcome.gatheredToolExcerpts());
-            printer.info("Grounded context: ~" + groundedFiles.length() + " chars passed to coder.");
+            String groundedFiles = gatherGroundedContext(plan, outcome.gatheredExcerpts());
+            List<String> loadedPaths = extractLoadedFilePaths(groundedFiles);
+            printer.info("Grounded context: ~" + groundedFiles.length() + " chars ("
+                    + loadedPaths.size() + " file(s)) passed to coder.");
+
+            boolean reasoningCoder = isReasoningModel(coderModel);
+            int coderReplyBudget = reasoningCoder ? 2200 : 1400;
 
             List<ChatMessage> coderMessages = new ArrayList<>();
-            coderMessages.add(ChatMessage.of(ChatMessage.Role.SYSTEM, buildCoderSystemPrompt()));
+            coderMessages.add(ChatMessage.of(ChatMessage.Role.SYSTEM, buildCoderSystemPrompt(reasoningCoder)));
 
             StringBuilder coderUser = new StringBuilder();
             coderUser.append(plan.toCoderBrief()).append("\n\n");
-            String pinned = context.formatPinnedBrief(2200);
+            if (!loadedPaths.isEmpty()) {
+                coderUser.append("Workspace files loaded (use ONLY these exact relative paths in <<<EDIT):\n");
+                for (String p : loadedPaths) {
+                    coderUser.append("  - ").append(p).append('\n');
+                }
+                coderUser.append('\n');
+            }
+            String pinned = context.formatPinnedBrief(1400);
             if (!pinned.isEmpty()) {
                 coderUser.append("Pinned Context / Logs:\n").append(pinned).append("\n\n");
             }
@@ -172,7 +208,7 @@ public final class DualModelOrchestrator {
                     break;
                 }
                 AtomicBoolean streamed = new AtomicBoolean(false);
-                ChatTurnResult coderTurn = client.withReplyBudget(1800)
+                ChatTurnResult coderTurn = client.withReplyBudget(coderReplyBudget)
                         .chatWithTools(
                                 coderModel,
                                 coderMessages,
@@ -270,7 +306,7 @@ public final class DualModelOrchestrator {
             public void onProcessingPrompt(boolean warmInMemory) {
                 if (!warmInMemory) {
                     announcedColdLoad = true;
-                    printer.info("  (loading model into RAM...)");
+                    printer.info("  (loading model into RAM/Metal GPU...)");
                 }
             }
 
@@ -312,21 +348,21 @@ public final class DualModelOrchestrator {
         }
     }
 
-    private String gatherGroundedContext(CodingPlan plan, List<String> plannerExcerpts) {
+    private String gatherGroundedContext(CodingPlan plan, List<ToolExcerpt> plannerExcerpts) {
         StringBuilder sb = new StringBuilder();
         Set<String> seenFiles = new LinkedHashSet<>();
 
         Optional<Tool> readFile = tools.find("read_file");
         if (readFile.isPresent() && readFile.get() instanceof ReadFileTool rf) {
             for (String path : plan.targetFiles()) {
-                if (seenFiles.size() >= 4 || sb.length() >= MAX_CODER_CONTEXT_CHARS) {
+                if (seenFiles.size() >= 3 || sb.length() >= MAX_CODER_CONTEXT_CHARS) {
                     break;
                 }
                 if (!seenFiles.add(path)) {
                     continue;
                 }
                 try {
-                    sb.append(rf.execute(Map.of("path", path, "start_line", "1", "end_line", "140")))
+                    sb.append(rf.execute(Map.of("path", path, "start_line", "1", "end_line", "90")))
                             .append("\n---\n");
                 } catch (IOException ignored) {
                     // File may not exist yet (new file to create).
@@ -354,52 +390,96 @@ public final class DualModelOrchestrator {
             }
         }
 
-        if (plannerExcerpts != null) {
-            for (String excerpt : plannerExcerpts) {
-                if (sb.length() >= MAX_CODER_CONTEXT_CHARS) {
-                    break;
-                }
-                String firstLine = excerpt.split("\n", 2)[0].trim();
-                if (!firstLine.isEmpty() && sb.indexOf(firstLine) >= 0) {
-                    continue;
-                }
-                int remaining = MAX_CODER_CONTEXT_CHARS - sb.length();
-                if (remaining < 200) {
-                    break;
-                }
-                if (excerpt.length() > remaining) {
-                    sb.append(excerpt, 0, remaining).append("\n...(truncated)\n---\n");
-                } else {
-                    sb.append(excerpt).append("\n---\n");
-                }
-            }
+        if (plannerExcerpts != null && !plannerExcerpts.isEmpty()) {
+            // Pass 1: most-recent file/symbol/log excerpts first (higher signal than search_code lists)
+            appendExcerptsReverse(sb, plannerExcerpts, false);
+            // Pass 2: include search_code only if budget remains
+            appendExcerptsReverse(sb, plannerExcerpts, true);
         }
         return sb.toString().trim();
     }
 
+    private static void appendExcerptsReverse(
+            StringBuilder sb,
+            List<ToolExcerpt> excerpts,
+            boolean searchOnly) {
+        for (int i = excerpts.size() - 1; i >= 0; i--) {
+            if (sb.length() >= MAX_CODER_CONTEXT_CHARS) {
+                return;
+            }
+            ToolExcerpt ex = excerpts.get(i);
+            boolean isSearch = "search_code".equals(ex.toolName());
+            if (isSearch != searchOnly) {
+                continue;
+            }
+            String firstLine = ex.content().split("\n", 2)[0].trim();
+            if (!firstLine.isEmpty() && sb.indexOf(firstLine) >= 0) {
+                continue;
+            }
+            int remaining = MAX_CODER_CONTEXT_CHARS - sb.length();
+            if (remaining < 200) {
+                return;
+            }
+            if (ex.content().length() > remaining) {
+                sb.append(ex.content(), 0, remaining).append("\n...(truncated)\n---\n");
+            } else {
+                sb.append(ex.content()).append("\n---\n");
+            }
+        }
+    }
+
+    private static List<String> extractLoadedFilePaths(String groundedContext) {
+        if (groundedContext == null || groundedContext.isEmpty()) {
+            return List.of();
+        }
+        Set<String> paths = new LinkedHashSet<>();
+        for (String line : groundedContext.split("\n")) {
+            if (line.startsWith("File: ")) {
+                String rest = line.substring("File: ".length()).trim();
+                int paren = rest.indexOf(" (L");
+                String path = paren > 0 ? rest.substring(0, paren).trim() : rest;
+                if (!path.isEmpty()) {
+                    paths.add(path);
+                }
+            }
+        }
+        return List.copyOf(paths);
+    }
+
+    private static boolean isReasoningModel(String modelName) {
+        if (modelName == null) {
+            return false;
+        }
+        String lower = modelName.toLowerCase();
+        return lower.contains("reasoning") || lower.contains("thinking");
+    }
+
     private static String buildPlannerSystemPrompt(ProjectStructure structure) {
         return """
-                You are Andare's local Java Planner. Your job is to inspect the project structure,
-                relevant classes/methods, and any log issues using read-only tools, then output a
-                concise coding plan for the Coder model.
-                Do NOT write full code implementations. End with a crisp plan in this format:
-                Files: <comma-separated relative file paths>
-                Symbols: <comma-separated Class or Class#method names>
+                You are Andare's local Java Planner. The project structure is ALREADY shown below —
+                do NOT look up the whole project again. Use at most 2-4 targeted read_symbol, read_file,
+                or search_code calls to locate the exact class and method lines to modify, then output
+                a concise plan in this exact format:
+                Files: <comma-separated relative file paths such as src/main/java/...>
+                Symbols: <comma-separated Class#method names>
                 Steps:
                 1. <concrete change>
                 2. <concrete change>
                 Verify: <specific test class or leave blank for full suite>
 
                 Current project summary:
-                """ + structure.toCompactSummary(1800);
+                """ + structure.toCompactSummary(1600);
     }
 
-    private static String buildCoderSystemPrompt() {
+    private static String buildCoderSystemPrompt(boolean reasoningCoder) {
+        String thinkGuidance = reasoningCoder
+                ? "- Keep your [THINK]...[/THINK] reasoning concise (at most 6-8 short lines) so you finish every <<<EDIT block completely.\n"
+                : "";
         return """
-                You are Andare's local Java Coder. Produce clean, idiomatic Java 21 code changes.
-                Output changes using ONLY these exact block delimiters so Andare can preview unified diffs:
+                You are Andare's local Java Coder. Produce clean, complete, idiomatic Java 21 code changes.
+                Output changes using ONLY these exact block delimiters (outside any [THINK] block) so Andare can preview unified diffs:
 
-                <<<EDIT relative/path/ToFile.java
+                <<<EDIT src/main/java/path/ToFile.java
                 <<<SEARCH
                 exact existing lines to replace
                 ===
@@ -408,15 +488,16 @@ public final class DualModelOrchestrator {
                 >>>END
 
                 Or for brand-new files:
-                <<<NEW_FILE relative/path/ToNewFile.java
+                <<<NEW_FILE src/main/java/path/ToNewFile.java
                 full file contents
                 >>>END
 
                 Rules:
-                - Always use real workspace paths under src/main/java/ or src/test/java/ shown in Current Workspace Source.
-                - Never use placeholder comments like "// Replace with actual..." or invent stub classes.
+                """ + thinkGuidance + """
+                - Always use slash-separated workspace file paths (e.g. src/main/java/com/foo/Bar.java), NEVER dot-separated package names.
+                - Write code comments ONLY when they clarify non-obvious logic for human readers of the codebase. NEVER write meta-comments or notes to yourself like "// Add method here", "// Replace with actual...", or "// TODO".
                 - Quote exact existing lines inside <<<SEARCH.
-                - Keep edits minimal, well-documented, and preserve unrelated code.
+                - Keep edits minimal and preserve unrelated code.
                 """;
     }
 }

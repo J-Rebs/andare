@@ -12,13 +12,19 @@ public enum ModelPreset {
             "ministral",
             "hf.co/mistralai/Ministral-3-3B-Instruct-2512-GGUF:Q4_K_M",
             2.15,
-            "Ministral 3B Instruct (Q4_K_M) — fast local planner, project explorer, and Helper Mode mentor"),
+            "Ministral 3B Instruct (Q4_K_M, Metal GPU) — fast local planner, project explorer, and Helper Mode mentor"),
+
+    MINISTRAL_REASONING(
+            "ministral-reasoning",
+            "hf.co/mistralai/Ministral-3-3B-Reasoning-2512-GGUF:Q4_K_M",
+            2.00,
+            "Ministral 3B Reasoning (Q4_K_M, Metal GPU) — fast 8 GB local reasoning coder (~25-35 tok/s)"),
 
     CODESTRAL_LOCAL(
             "codestral-local",
             "hf.co/viniciusianni/Mamba-Codestral-7B-v0.1-Q4_K_M-GGUF",
             3.86,
-            "Mamba-Codestral 7B (Q4_K_M, Apache 2.0) — fits 8 GB Macs safely via CPU mmap"),
+            "Mamba-Codestral 7B (Q4_K_M, Apache 2.0) — CPU mmap coder (best with heavy apps closed on 8 GB)"),
 
     MELLUM(
             "mellum",
@@ -71,16 +77,16 @@ public enum ModelPreset {
     }
 
     /**
-     * Picks the safest default local coding model for the host's RAM:
+     * Picks the fastest safe default local coding model for the host's RAM:
      * <ul>
-     *   <li>&lt;= 10 GiB (e.g., 8 GB Mac): {@link #CODESTRAL_LOCAL} (~3.86 GB)</li>
+     *   <li>&lt;= 10 GiB (e.g., 8 GB Mac): {@link #MINISTRAL_REASONING} (~2.00 GB on Metal GPU, zero SSD swap)</li>
      *   <li>11–22 GiB (e.g., 16 GB Mac): {@link #MELLUM} (~6.55 GB)</li>
      *   <li>24 GiB+: {@link #CODESTRAL_22B} (~13.3 GB)</li>
      * </ul>
      */
     public static ModelPreset recommendedCoderFor(HardwareProfile hardware) {
         if (hardware.isConstrainedMemory()) {
-            return CODESTRAL_LOCAL;
+            return MINISTRAL_REASONING;
         }
         if (hardware.isModerateMemory()) {
             return MELLUM;
@@ -102,14 +108,17 @@ public enum ModelPreset {
         if ("codestral".equals(normalized)) {
             return Optional.of(CODESTRAL_LOCAL);
         }
+        if ("reasoning".equals(normalized)) {
+            return Optional.of(MINISTRAL_REASONING);
+        }
         return Optional.empty();
     }
 
     public String memoryAdvisory(HardwareProfile hardware) {
-        if (hardware.isConstrainedMemory() && approxSizeGiB > 5.0) {
+        if (hardware.isConstrainedMemory() && approxSizeGiB > 3.5) {
             return String.format(
                     Locale.ROOT,
-                    "Note: %s is ~%.2f GiB on a %.1f GiB machine; Andare forces CPU mmap (num_gpu=0) and sequential swap.",
+                    "Note: %s (~%.2f GiB) runs via CPU mmap (num_gpu=0) on a %.1f GiB Mac and may swap to SSD if an IDE/browser is open; use '/coder ministral-reasoning' for fast Metal GPU coding.",
                     presetId, approxSizeGiB, hardware.totalMemoryGiB());
         }
         return "";

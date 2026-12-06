@@ -465,7 +465,7 @@ public final class AndareCli {
                   /test [TestClass]           Run project build/tests ([y/N] approval)
                   /undo                       Revert the last applied file edit
                   /planner <model>            Switch local Planner model
-                  /coder <preset|model>       Switch local Coder (codestral-local, mellum, mellum-thinking, codestral-22b)
+                  /coder <preset|model>       Switch local Coder (ministral-reasoning, codestral-local, mellum, mellum-thinking, codestral-22b)
                   /models                     List curated presets and installed local models
                   /status                     Show active models, tuning, and undo stack
                   /clear                      Clear session history and pinned context

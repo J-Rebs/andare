@@ -51,4 +51,32 @@ class DiffParserTest {
                 """;
         assertTrue(DiffParser.parse(output).isEmpty());
     }
+
+    @Test
+    void stripsThinkingScratchpadsBeforeParsingEdits() {
+        String output = """
+                [THINK]
+                Let me draft an idea first:
+                <<<EDIT src/main/java/WrongDraft.java
+                <<<SEARCH
+                bad
+                ===
+                worse
+                >>>REPLACE
+                >>>END
+                Actually App.java is the real target.
+                [/THINK]
+                <<<EDIT src/main/java/App.java
+                <<<SEARCH
+                    return 1;
+                ===
+                    return 2;
+                >>>REPLACE
+                >>>END
+                """;
+        List<ProposedEdit> edits = DiffParser.parse(output);
+        assertEquals(1, edits.size());
+        assertEquals("src/main/java/App.java", edits.get(0).path());
+        assertEquals("    return 2;", edits.get(0).replace());
+    }
 }

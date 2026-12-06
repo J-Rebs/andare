@@ -11,10 +11,10 @@ The goal is simple: delegate routine coding, debugging, and codebase exploration
 ## Core Design Principles
 
 1. **100% Local, Zero API Keys Ever:** Talks only to local [Ollama](https://ollama.com/) (auto-started and cleanly stopped on exit) or a local OpenAI-compatible server (`llama-server`, LM Studio). Never accepts or sends API keys.
-2. **Dual-Model Local Orchestration (`Ministral` + `Codestral` / `JetBrains Mellum`):**
-   - **Planner (`Ministral 3B`, ~2.15 GB):** Fast project exploration, log triage, coding plans, and Helper Mode walkthroughs.
-   - **Coder (`Codestral` or `JetBrains Mellum 2.1`):** Focused code generation & repair.
-   - **RAM-Safe Sequential Swap:** On `<= 12 GB` RAM machines (like an 8 GB Apple Silicon Mac), Andare unloads the Planner (`keep_alive: 0`) before loading the Coder via pageable CPU `mmap` (`num_gpu=0`), and unloads the Coder afterward so two models never fight for RAM.
+2. **Dual-Model Local Orchestration (`Ministral` + `Ministral Reasoning` / `Codestral` / `JetBrains Mellum`):**
+   - **Planner (`Ministral 3B Instruct`, ~2.15 GB):** Fast project exploration, log triage, coding plans, and Helper Mode walkthroughs on Metal GPU.
+   - **Coder (`Ministral 3B Reasoning` on 8 GB, `JetBrains Mellum 2.1` on 16 GB, `Codestral` on 24 GB+):** Focused code generation & repair.
+   - **RAM-Safe Sequential Swap:** On `<= 12 GB` RAM machines (like an 8 GB Apple Silicon Mac), Andare unloads the Planner (`keep_alive: 0`) before loading the Coder so two models never fight for unified memory.
 3. **First-Class Java Support Today, Extensible Tomorrow:** Powered by a `LanguagePack` SPI (`com.andare.lang.LanguagePack`) + `ServiceLoader`, with `JavaLanguagePack` built in for Maven, Gradle, Java 21 syntax, stack traces, `javac` diagnostics, and Surefire test failures.
 4. **Human-in-the-Loop Safety:** Every edit previews a colorized unified diff and asks `Allow? [y/N]`, keeps an `/undo` stack, guards against workspace path escapes, and requires `[y/N]` before running builds, tests, or shell commands.
 5. **Helper / Mentor Mode (`/helper`, `/explain`):** Strictly read-only mode (no edit tools attached) that builds a grounded study packet (source lines, imports, callers, matching unit test) and explains code segments to help you code on your own.
@@ -26,8 +26,9 @@ The goal is simple: delegate routine coding, debugging, and codebase exploration
 
 | Preset | Model ID | Approx Size | Best For |
 | :--- | :--- | :--- | :--- |
-| `ministral` (Planner default) | `hf.co/mistralai/Ministral-3-3B-Instruct-2512-GGUF:Q4_K_M` | ~2.15 GB | Fast planning, tool routing, Helper Mode |
-| `codestral-local` (8 GB Coder default) | `hf.co/viniciusianni/Mamba-Codestral-7B-v0.1-Q4_K_M-GGUF` | ~3.86 GB | Local Codestral on 8 GB Macs (CPU `mmap`) |
+| `ministral` (Planner default) | `hf.co/mistralai/Ministral-3-3B-Instruct-2512-GGUF:Q4_K_M` | ~2.15 GB | Fast planning, tool routing, Helper Mode (Metal GPU) |
+| `ministral-reasoning` (8 GB Coder default) | `hf.co/mistralai/Ministral-3-3B-Reasoning-2512-GGUF:Q4_K_M` | ~2.00 GB | Fast 8 GB reasoning coder (~25–35 tok/s on Metal GPU, zero SSD swap) |
+| `codestral-local` | `hf.co/viniciusianni/Mamba-Codestral-7B-v0.1-Q4_K_M-GGUF` | ~3.86 GB | Local Mamba-Codestral 7B via CPU `mmap` (best with heavy apps closed on 8 GB) |
 | `mellum` (16 GB Coder default) | `hf.co/JetBrains/Mellum2.1-12B-A2.5B-Instruct-GGUF:MXFP4_MOE` | ~6.55 GB | JetBrains Mellum 2.1 MoE (2.5B active params) |
 | `mellum-thinking` | `hf.co/JetBrains/Mellum2.1-12B-A2.5B-Thinking-GGUF:MXFP4_MOE` | ~6.55 GB | Deeper step-by-step reasoning before coding |
 | `codestral-22b` (24 GB+ default) | `codestral:22b` | ~13.30 GB | Full 22B local Codestral on 24 GB+ machines |
