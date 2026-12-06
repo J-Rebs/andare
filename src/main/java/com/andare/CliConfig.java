@@ -39,7 +39,7 @@ public record CliConfig(
         String lang = envOrDefault(env, "ANDARE_LANG", "");
         AgentMode mode = AgentMode.fromString(envOrDefault(env, "ANDARE_MODE", "code"));
 
-        String planner = envOrDefault(env, "ANDARE_PLANNER_MODEL", ModelPreset.recommendedPlanner().modelId());
+        String planner = envOrDefault(env, "ANDARE_PLANNER_MODEL", ModelPreset.recommendedPlannerFor(hardware).modelId());
         ModelPreset defaultCoderPreset = ModelPreset.recommendedCoderFor(hardware);
         String presetArg = envOrDefault(env, "ANDARE_CODER_PRESET", "");
         String coderModelEnv = envOrDefault(env, "ANDARE_CODER_MODEL", "");
@@ -92,7 +92,7 @@ public record CliConfig(
                     ModelPreset p = ModelPreset.fromId(val)
                             .orElseThrow(() -> new IllegalArgumentException(
                                     "Unknown --coder-preset '" + val
-                                            + "' (expected: ministral-reasoning, codestral-local, mellum, mellum-thinking, codestral-22b)"));
+                                            + "' (expected: liquid, liquid-2.6b, ministral, ministral-reasoning, codestral-local, mellum, mellum-thinking, codestral-22b)"));
                     coder = p.modelId();
                     presetName = p.presetId();
                 }
@@ -177,8 +177,8 @@ public record CliConfig(
                   --structure                  Print project structure offline and exit
 
                 LOCAL MODELS (100%% LOCAL, ZERO API KEYS):
-                  --planner-model <name>       Fast planner & helper model (default: Ministral 3B)
-                  --coder-preset <preset>      ministral-reasoning | codestral-local | mellum | mellum-thinking | codestral-22b
+                  --planner-model <name>       Planner & helper model (default: liquid on 8 GB, ministral on 16 GB+)
+                  --coder-preset <preset>      liquid | liquid-2.6b | ministral | ministral-reasoning | codestral-local | mellum | mellum-thinking | codestral-22b
                   --coder-model <name>         Custom local Ollama/GGUF coder model ID
                   --single-model <name>        Use one local model for both planning and coding
                   --provider <ollama|openai-compatible>  Local backend provider (default: ollama)

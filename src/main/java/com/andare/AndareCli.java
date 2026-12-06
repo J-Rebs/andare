@@ -15,7 +15,9 @@ import com.andare.model.profile.ModelPreset;
 import com.andare.runtime.LocalRuntime;
 import com.andare.tools.AnalyzeLogTool;
 import com.andare.tools.ApprovalPrompt;
+import com.andare.tools.AskUserTool;
 import com.andare.tools.EditFileTool;
+import com.andare.tools.ListFilesTool;
 import com.andare.tools.ProjectStructureTool;
 import com.andare.tools.ReadFileTool;
 import com.andare.tools.ReadSymbolTool;
@@ -100,14 +102,18 @@ public final class AndareCli {
         ReadSymbolTool readSymbolTool = new ReadSymbolTool(guard, languagePack);
         ProjectStructureTool structureTool = new ProjectStructureTool(guard, languagePack);
         SearchCodeTool searchCodeTool = new SearchCodeTool(guard);
+        ListFilesTool listFilesTool = new ListFilesTool(guard);
+        AskUserTool askUserTool = new AskUserTool((question, options) -> askUserQuestion(question, options));
         RunCommandTool runCommandTool = new RunCommandTool(guard, prompt);
 
         ToolRegistry registry = new ToolRegistry();
         registry.register(structureTool);
+        registry.register(listFilesTool);
         registry.register(readSymbolTool);
         registry.register(readFileTool);
         registry.register(searchCodeTool);
         registry.register(analyzeLogTool);
+        registry.register(askUserTool);
         registry.register(editTool);
         registry.register(buildTestTool);
         registry.register(runCommandTool);
@@ -251,6 +257,7 @@ public final class AndareCli {
                         }
                     }
                     case "/coder" -> handleCoderSwitch(arg);
+                    case "/use", "/model" -> handleUseBothSwitch(arg);
                     case "/models" -> printModels();
                     case "/status" -> printStatus(context);
                     case "/clear" -> {
@@ -464,8 +471,9 @@ public final class AndareCli {
                   /mode [code|plan|helper]    Switch active mode
                   /test [TestClass]           Run project build/tests ([y/N] approval)
                   /undo                       Revert the last applied file edit
+                  /use <preset|model>         Switch BOTH Planner & Coder (e.g. '/use liquid' or '/use ministral')
                   /planner <model>            Switch local Planner model
-                  /coder <preset|model>       Switch local Coder (ministral-reasoning, codestral-local, mellum, mellum-thinking, codestral-22b)
+                  /coder <preset|model>       Switch local Coder (liquid, liquid-2.6b, ministral, codestral-local, mellum)
                   /models                     List curated presets and installed local models
                   /status                     Show active models, tuning, and undo stack
                   /clear                      Clear session history and pinned context
@@ -509,6 +517,17 @@ public final class AndareCli {
         }
     }
 
+    private String askUserQuestion(String question, String options) throws IOException {
+        printer.header("\n[?] Andare asks: " + question);
+        if (options != null && !options.isBlank()) {
+            printer.info("    Options: " + options);
+        }
+        printer.writer().print("you > ");
+        printer.writer().flush();
+        String answer = in.readLine();
+        return answer == null ? "" : answer.trim();
+    }
+
     private boolean askApproval(String title, String details, String safetyWarning) {
         printer.header("\n" + title);
         if (safetyWarning != null && !safetyWarning.isBlank()) {
@@ -542,7 +561,29 @@ public final class AndareCli {
     }
 
     private boolean shouldSequentialSwap() {
-        return hardware.totalMemoryGiB() <= 12.5 || !plannerModel.equalsIgnoreCase(coderModel);
+        return !plannerModel.equalsIgnoreCase(coderModel);
+    }
+
+    private void handleUseBothSwitch(String arg) {
+        if (arg.isEmpty()) {
+            printer.info("Active Planner & Coder: " + plannerModel + " / " + coderModel);
+            return;
+        }
+        Optional<ModelPreset> preset = ModelPreset.fromId(arg);
+        if (preset.isPresent()) {
+            ModelPreset p = preset.get();
+            plannerModel = p.modelId();
+            coderModel = p.modelId();
+            printer.success("Planner & Coder switched to '" + p.presetId() + "': " + coderModel + " (0s swap)");
+            String advisory = p.memoryAdvisory(hardware);
+            if (!advisory.isEmpty()) {
+                printer.warn(advisory);
+            }
+        } else {
+            plannerModel = arg;
+            coderModel = arg;
+            printer.success("Planner & Coder switched to: " + arg + " (0s swap)");
+        }
     }
 
     private void unloadQuietly(String modelName) {

@@ -11,10 +11,10 @@ The goal is simple: delegate routine coding, debugging, and codebase exploration
 ## Core Design Principles
 
 1. **100% Local, Zero API Keys Ever:** Talks only to local [Ollama](https://ollama.com/) (auto-started and cleanly stopped on exit) or a local OpenAI-compatible server (`llama-server`, LM Studio). Never accepts or sends API keys.
-2. **Dual-Model Local Orchestration (`Ministral` + `Ministral Reasoning` / `Codestral` / `JetBrains Mellum`):**
-   - **Planner (`Ministral 3B Instruct`, ~2.15 GB):** Fast project exploration, log triage, coding plans, and Helper Mode walkthroughs on Metal GPU.
-   - **Coder (`Ministral 3B Reasoning` on 8 GB, `JetBrains Mellum 2.1` on 16 GB, `Codestral` on 24 GB+):** Focused code generation & repair.
-   - **RAM-Safe Sequential Swap:** On `<= 12 GB` RAM machines (like an 8 GB Apple Silicon Mac), Andare unloads the Planner (`keep_alive: 0`) before loading the Coder so two models never fight for unified memory.
+2. **Grug-Simple Local Orchestration (`Liquid` Default + `Ministral` / `Mellum` / `Codestral` Upgrades):**
+   - **8 GB Singular Default (`liquid` — `LFM2.5-1.2B-Instruct`, ~0.68 GiB):** Runs both `[PLAN]` and `[CODE]` on Metal GPU with **0s swap**, tiny RAM footprint, and fast `tok/s`.
+   - **One-Command Upgrades (`/use ministral` / `--coder-preset mellum`):** Switch to `Ministral 3B` whenever you want richer `/helper` walkthroughs or deeper Java 21 reasoning, or `Mellum` / `Codestral` on 16 GB+ machines.
+   - **Ask-Before-Guessing & File Placement Tools:** Built-in `ask_user`, `list_files`, `read_symbol`, `read_file`, and `search_code` tools let Andare find exact directories and ask you clarifying questions when ambiguous.
 3. **First-Class Java Support Today, Extensible Tomorrow:** Powered by a `LanguagePack` SPI (`com.andare.lang.LanguagePack`) + `ServiceLoader`, with `JavaLanguagePack` built in for Maven, Gradle, Java 21 syntax, stack traces, `javac` diagnostics, and Surefire test failures.
 4. **Human-in-the-Loop Safety:** Every edit previews a colorized unified diff and asks `Allow? [y/N]`, keeps an `/undo` stack, guards against workspace path escapes, and requires `[y/N]` before running builds, tests, or shell commands.
 5. **Helper / Mentor Mode (`/helper`, `/explain`):** Strictly read-only mode (no edit tools attached) that builds a grounded study packet (source lines, imports, callers, matching unit test) and explains code segments to help you code on your own.
@@ -26,14 +26,16 @@ The goal is simple: delegate routine coding, debugging, and codebase exploration
 
 | Preset | Model ID | Approx Size | Best For |
 | :--- | :--- | :--- | :--- |
-| `ministral` (Planner & 8 GB Coder default) | `hf.co/mistralai/Ministral-3-3B-Instruct-2512-GGUF:Q4_K_M` | ~2.15 GB | Fast planning, coding, and Helper Mode on Metal GPU (0s swap) |
-| `ministral-reasoning` | `hf.co/mistralai/Ministral-3-3B-Reasoning-2512-GGUF:Q4_K_M` | ~2.00 GB | Optional reasoning coder on Metal GPU (streams `[THINK]` + edits) |
+| `liquid` (8 GB Default — Planner & Coder) | `hf.co/LiquidAI/LFM2.5-1.2B-Instruct-GGUF:Q4_K_M` | ~0.68 GB | 0s swap, fastest Metal `tok/s`, lowest RAM footprint |
+| `liquid-2.6b` | `hf.co/LiquidAI/LFM2-2.6B-GGUF:Q4_K_M` | ~1.46 GB | Larger Liquid model on Metal GPU (0s swap) |
+| `ministral` (8 GB Heavy / Helper Upgrade) | `hf.co/mistralai/Ministral-3-3B-Instruct-2512-GGUF:Q4_K_M` | ~2.15 GB | Richer `/helper` walkthroughs & deeper Java 21 reasoning |
+| `ministral-reasoning` | `hf.co/mistralai/Ministral-3-3B-Reasoning-2512-GGUF:Q4_K_M` | ~2.00 GB | Optional `[THINK]` reasoning coder on Metal GPU |
 | `codestral-local` | `hf.co/viniciusianni/Mamba-Codestral-7B-v0.1-Q4_K_M-GGUF` | ~3.86 GB | Local Mamba-Codestral 7B via CPU `mmap` (best with heavy apps closed on 8 GB) |
 | `mellum` (16 GB Coder default) | `hf.co/JetBrains/Mellum2.1-12B-A2.5B-Instruct-GGUF:MXFP4_MOE` | ~6.55 GB | JetBrains Mellum 2.1 MoE (2.5B active params) |
 | `mellum-thinking` | `hf.co/JetBrains/Mellum2.1-12B-A2.5B-Thinking-GGUF:MXFP4_MOE` | ~6.55 GB | Deeper step-by-step reasoning before coding |
 | `codestral-22b` (24 GB+ default) | `codestral:22b` | ~13.30 GB | Full 22B local Codestral on 24 GB+ machines |
 
-Switch presets anytime with `--coder-preset mellum` on startup or `/coder mellum` inside a session.
+Switch both Planner & Coder anytime with `/use ministral` (or `/use liquid`), or switch Coder only with `--coder-preset mellum` / `/coder mellum`.
 
 ---
 
@@ -82,8 +84,9 @@ Switch presets anytime with `--coder-preset mellum` on startup or `/coder mellum
 | `/code <task>` | Run Planner -> Coder -> `[y/N]` unified diff -> `[y/N]` build/test verification |
 | `/test [TestClass]` | Run `mvn test` / `gradle test` after `[y/N]` approval |
 | `/undo` | Revert the most recent applied edit |
+| `/use <preset\|model>` | Switch **both** Planner & Coder (e.g. `/use liquid`, `/use ministral`) with 0s swap |
 | `/planner <model>` | Switch Planner model |
-| `/coder <preset\|model>` | Switch Coder preset (`codestral-local`, `mellum`, `mellum-thinking`, `codestral-22b`) or model ID |
+| `/coder <preset\|model>` | Switch Coder preset (`liquid`, `liquid-2.6b`, `ministral`, `codestral-local`, `mellum`, etc.) |
 | `/models` | List curated presets and locally installed models |
 | `/status` | Show active project, language pack, models, RAM swap state, and undo stack |
 

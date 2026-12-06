@@ -8,17 +8,29 @@ import java.util.Optional;
  */
 public enum ModelPreset {
 
+    LIQUID(
+            "liquid",
+            "hf.co/LiquidAI/LFM2.5-1.2B-Instruct-GGUF:Q4_K_M",
+            0.68,
+            "Liquid LFM2.5 1.2B Instruct (Q4_K_M, Metal GPU) — ultra-fast 8 GB default (0s swap)"),
+
+    LIQUID_2_6B(
+            "liquid-2.6b",
+            "hf.co/LiquidAI/LFM2-2.6B-GGUF:Q4_K_M",
+            1.46,
+            "Liquid LFM2 2.6B (Q4_K_M, Metal GPU) — larger Liquid model for 8 GB Macs"),
+
     MINISTRAL_PLANNER(
             "ministral",
             "hf.co/mistralai/Ministral-3-3B-Instruct-2512-GGUF:Q4_K_M",
             2.15,
-            "Ministral 3B Instruct (Q4_K_M, Metal GPU) — fast local planner, project explorer, and Helper Mode mentor"),
+            "Ministral 3B Instruct (Q4_K_M, Metal GPU) — richer /helper prose & deeper Java 21 reasoning"),
 
     MINISTRAL_REASONING(
             "ministral-reasoning",
             "hf.co/mistralai/Ministral-3-3B-Reasoning-2512-GGUF:Q4_K_M",
             2.00,
-            "Ministral 3B Reasoning (Q4_K_M, Metal GPU) — fast 8 GB local reasoning coder (~25-35 tok/s)"),
+            "Ministral 3B Reasoning (Q4_K_M, Metal GPU) — step-by-step [THINK] reasoning coder"),
 
     CODESTRAL_LOCAL(
             "codestral-local",
@@ -30,13 +42,13 @@ public enum ModelPreset {
             "mellum",
             "hf.co/JetBrains/Mellum2.1-12B-A2.5B-Instruct-GGUF:MXFP4_MOE",
             6.55,
-            "JetBrains Mellum 2.1 Instruct (12B-A2.5B MoE, Apache 2.0) — fast coding agent"),
+            "JetBrains Mellum 2.1 MoE (12B-A2.5B, Apache 2.0) — fast 16 GB+ coding agent"),
 
     MELLUM_THINKING(
             "mellum-thinking",
             "hf.co/JetBrains/Mellum2.1-12B-A2.5B-Thinking-GGUF:MXFP4_MOE",
             6.55,
-            "JetBrains Mellum 2.1 Thinking (12B-A2.5B MoE, Apache 2.0) — deeper step-by-step reasoning"),
+            "JetBrains Mellum 2.1 Thinking (12B-A2.5B, Apache 2.0) — deeper 16 GB+ reasoning"),
 
     CODESTRAL_22B(
             "codestral-22b",
@@ -73,20 +85,27 @@ public enum ModelPreset {
     }
 
     public static ModelPreset recommendedPlanner() {
+        return LIQUID;
+    }
+
+    public static ModelPreset recommendedPlannerFor(HardwareProfile hardware) {
+        if (hardware.isConstrainedMemory()) {
+            return LIQUID;
+        }
         return MINISTRAL_PLANNER;
     }
 
     /**
      * Picks the fastest safe default local coding model for the host's RAM:
      * <ul>
-     *   <li>&lt;= 10 GiB (e.g., 8 GB Mac): {@link #MINISTRAL_PLANNER} (~2.15 GB on Metal GPU, 0s swap)</li>
-     *   <li>11–22 GiB (e.g., 16 GB Mac): {@link #MELLUM} (~6.55 GB)</li>
-     *   <li>24 GiB+: {@link #CODESTRAL_22B} (~13.3 GB)</li>
+     *   <li>&lt;= 10 GiB (e.g., 8 GB Mac): {@link #LIQUID} (~0.68 GiB on Metal GPU, 0s swap)</li>
+     *   <li>11–22 GiB (e.g., 16 GB Mac): {@link #MELLUM} (~6.55 GiB)</li>
+     *   <li>24 GiB+: {@link #CODESTRAL_22B} (~13.3 GiB)</li>
      * </ul>
      */
     public static ModelPreset recommendedCoderFor(HardwareProfile hardware) {
         if (hardware.isConstrainedMemory()) {
-            return MINISTRAL_PLANNER;
+            return LIQUID;
         }
         if (hardware.isModerateMemory()) {
             return MELLUM;
@@ -111,6 +130,9 @@ public enum ModelPreset {
         if ("reasoning".equals(normalized)) {
             return Optional.of(MINISTRAL_REASONING);
         }
+        if ("lfm".equals(normalized) || "lfm2".equals(normalized) || "lfm2.5".equals(normalized)) {
+            return Optional.of(LIQUID);
+        }
         return Optional.empty();
     }
 
@@ -118,7 +140,7 @@ public enum ModelPreset {
         if (hardware.isConstrainedMemory() && approxSizeGiB > 3.5) {
             return String.format(
                     Locale.ROOT,
-                    "Note: %s (~%.2f GiB) runs via CPU mmap (num_gpu=0) on a %.1f GiB Mac and may swap to SSD if an IDE/browser is open; use '/coder ministral-reasoning' for fast Metal GPU coding.",
+                    "Note: %s (~%.2f GiB) runs via CPU mmap (num_gpu=0) on a %.1f GiB Mac and may swap to SSD if an IDE/browser is open; use '/use liquid' or '/use ministral' for fast Metal GPU coding.",
                     presetId, approxSizeGiB, hardware.totalMemoryGiB());
         }
         return "";

@@ -13,6 +13,7 @@ public final class ModelProfileRegistry {
     public ModelProfileRegistry() {
         this(
                 List.of(
+                        new LiquidLocalProfile(),
                         new MellumLocalProfile(),
                         new CodestralLocalProfile(),
                         new MistralPlannerProfile()),

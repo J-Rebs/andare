@@ -73,4 +73,19 @@ class WorkspaceToolsTest {
         assertTrue(out.contains("Methods in BigCli:"));
         assertTrue(out.contains("handleSlashCommand"));
     }
+
+    @Test
+    void listFilesAndAskUserWorkCleanly(@TempDir Path root) throws IOException {
+        Path pkg = root.resolve("src/main/java/com/acme");
+        Files.createDirectories(pkg);
+        Files.writeString(pkg.resolve("App.java"), "class App {}\n");
+
+        WorkspaceGuard guard = new WorkspaceGuard(root);
+        String files = new ListFilesTool(guard).execute(Map.of("pattern", ".java"));
+        assertTrue(files.contains("src/main/java/com/acme/App.java"));
+
+        AskUserTool ask = new AskUserTool((q, opts) -> "ChatCli");
+        String answer = ask.execute(Map.of("question", "Which class?", "options", "ChatCli, Main"));
+        assertTrue(answer.contains("User answered: ChatCli"));
+    }
 }

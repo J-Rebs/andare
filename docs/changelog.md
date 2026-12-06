@@ -2,6 +2,11 @@
 
 A concise running log of architectural changes, model presets, and local-inference findings as Andare evolves.
 
+## 2026-12-06 — Max-Grug 8 GB Pivot: Liquid AI (`LFM2.5-1.2B`) Default, `ask_user` & `list_files` Tools, & Class-Header Grounding
+- **Singular 8 GB default -> `liquid` (`ModelPreset` + `LiquidLocalProfile`)**: Added `hf.co/LiquidAI/LFM2.5-1.2B-Instruct-GGUF:Q4_K_M` (`~0.68 GiB`, full Metal GPU `num_gpu=99`, `num_ctx=8192`, `num_batch=512`) as the singular default for both Planner and Coder on `<= 10 GiB` Macs (0s swap, lowest RAM footprint), plus `liquid-2.6b` (`~1.46 GiB`) and one-command `/use ministral` upgrade for richer `/helper` explanations.
+- **Ask-before-guessing & directory awareness (`AskUserTool` + `ListFilesTool`)**: Added `ask_user` so Andare can ask clarifying questions when a task or target class is ambiguous, and `list_files` so it can inspect exact package directories when deciding where files live or belong.
+- **Class-header grounding (`DualModelOrchestrator`)**: Automatically includes lines `1-55` (package, imports, fields, constructors) for any `.java` file read via a deeper method symbol, preventing duplicate constructor hallucinations.
+
 ## 2026-12-06 — Fix Empty Reasoning Replies, Stream `message.thinking`, & Default 8 GB to 0s-Swap `Ministral-3B-Instruct`
 - **Root cause of empty `Coder response:` (`ollama.log`)**: Ollama `0.40.21` puts `Ministral-3-3B-Reasoning` inner monologues into `message.thinking` rather than `message.content`; the model burned all `2200` tokens in `message.thinking` (`167.8 tok/s` prefill, `19.0 tok/s` decode) leaving `message.content` empty (`""`).
 - **Stream `message.thinking` (`OllamaModelClient`)**: Emits `message.thinking` wrapped in `[THINK]...[/THINK]` to `tokenConsumer` so reasoning models show live progress instead of a blank screen, while keeping `content` clean for `DiffParser`.

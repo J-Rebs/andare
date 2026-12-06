@@ -409,10 +409,29 @@ public final class DualModelOrchestrator {
         }
 
         if (plannerExcerpts != null && !plannerExcerpts.isEmpty()) {
-            // Pass 1: most-recent file/symbol/log excerpts first (higher signal than search_code lists)
+            // Pass 1: user clarifications + most-recent file/symbol/log excerpts first
             appendExcerptsReverse(sb, plannerExcerpts, false);
-            // Pass 2: include search_code only if budget remains
+            // Pass 2: include search_code/list_files only if budget remains
             appendExcerptsReverse(sb, plannerExcerpts, true);
+        }
+
+        // Ensure class headers/constructors (lines 1-55) are present for any loaded .java file
+        // that was only read from a deeper line range (e.g. via read_symbol on a method).
+        if (readFile.isPresent() && readFile.get() instanceof ReadFileTool rf) {
+            for (String path : extractLoadedFilePaths(sb.toString())) {
+                if (sb.length() >= MAX_CODER_CONTEXT_CHARS + 1200) {
+                    break;
+                }
+                if (path.endsWith(".java") && sb.indexOf("File: " + path + " (L1-") < 0) {
+                    try {
+                        String headerSlice = rf.execute(Map.of(
+                                "path", path, "start_line", "1", "end_line", "55"));
+                        sb.append("\n---\n").append(headerSlice);
+                    } catch (IOException ignored) {
+                        // Ignore unreadable headers.
+                    }
+                }
+            }
         }
         return sb.toString().trim();
     }
@@ -420,14 +439,14 @@ public final class DualModelOrchestrator {
     private static void appendExcerptsReverse(
             StringBuilder sb,
             List<ToolExcerpt> excerpts,
-            boolean searchOnly) {
+            boolean secondaryToolsOnly) {
         for (int i = excerpts.size() - 1; i >= 0; i--) {
             if (sb.length() >= MAX_CODER_CONTEXT_CHARS) {
                 return;
             }
             ToolExcerpt ex = excerpts.get(i);
-            boolean isSearch = "search_code".equals(ex.toolName());
-            if (isSearch != searchOnly) {
+            boolean isSecondary = "search_code".equals(ex.toolName()) || "list_files".equals(ex.toolName());
+            if (isSecondary != secondaryToolsOnly) {
                 continue;
             }
             String firstLine = ex.content().split("\n", 2)[0].trim();
@@ -475,9 +494,10 @@ public final class DualModelOrchestrator {
     private static String buildPlannerSystemPrompt(ProjectStructure structure) {
         return """
                 You are Andare's local Java Planner. The project structure is ALREADY shown below —
-                do NOT look up the whole project again. Use at most 2-4 targeted read_symbol, read_file,
-                or search_code calls to locate the exact class and method lines to modify, then output
-                a concise plan in this exact format:
+                do NOT look up the whole project again. Use at most 2-4 targeted list_files, read_symbol,
+                read_file, or search_code calls to locate the exact class/method lines (or where new files
+                belong). If the user's request is ambiguous or could apply to multiple places, call ask_user
+                with a brief clarifying question instead of guessing. Then output a concise plan:
                 Files: <comma-separated relative file paths such as src/main/java/...>
                 Symbols: <comma-separated Class#method names>
                 Steps:
