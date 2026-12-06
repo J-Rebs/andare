@@ -216,4 +216,82 @@ class DualModelOrchestratorTest {
         assertTrue(coderPromptCaptured.get(0).contains("int value() { return 1; }"));
         assertTrue(outBuf.toString().contains("No edits needed."));
     }
+
+    @Test
+    void coderAppliesEditsViaNativeEditFileToolCall(@TempDir Path root) throws IOException {
+        Path pkg = root.resolve("src/main/java/com/acme");
+        Files.createDirectories(pkg);
+        Path app = pkg.resolve("App.java");
+        Files.writeString(app, "package com.acme;\npublic class App {\n    int value() { return 1; }\n}\n");
+
+        LanguagePack pack = new LanguagePack() {
+            @Override public String id() { return "java"; }
+            @Override public String displayName() { return "Java"; }
+            @Override public Set<String> fileExtensions() { return Set.of(".java"); }
+            @Override public boolean detectProject(Path dir) { return true; }
+            @Override public ProjectStructure analyzeProject(Path dir) {
+                return new ProjectStructure("java", "Maven", "Java 21", dir,
+                        List.of(), List.of(dir), List.of(), List.of(), Map.of(), List.of(), Map.of());
+            }
+            @Override public List<SourceSymbol> parseFile(Path file, String content) { return List.of(); }
+            @Override public List<LogIssue> parseLog(String logContent, Path projectRoot) { return List.of(); }
+            @Override public Optional<List<String>> defaultBuildCommand(Path dir) { return Optional.empty(); }
+            @Override public Optional<List<String>> defaultTestCommand(Path dir, String targetTest) {
+                return Optional.of(List.of("/bin/sh", "-c", "echo ok"));
+            }
+        };
+
+        ModelClient fakeClient = new ModelClient() {
+            int coderRound = 0;
+
+            @Override public String providerName() { return "fake"; }
+            @Override public String endpoint() { return "http://localhost"; }
+            @Override public String connectionHint() { return ""; }
+            @Override public boolean supportsPull() { return false; }
+            @Override public boolean isServerReachable() { return true; }
+            @Override public List<String> listModels() { return List.of("liquid"); }
+            @Override public boolean isModelAvailable(String m) { return true; }
+            @Override public void pullModel(String m, Consumer<PullProgress> c) {}
+            @Override public String chat(String m, List<ChatMessage> msgs, Consumer<String> tc) { return ""; }
+
+            @Override
+            public ChatTurnResult chatWithTools(
+                    String modelName, List<ChatMessage> msgs, List<ToolDefinition> defs,
+                    Consumer<String> tc, CancellationToken tok) {
+                if (coderRound == 0 && defs.stream().anyMatch(d -> "edit_file".equals(d.name()))) {
+                    coderRound++;
+                    return new ChatTurnResult("", List.of(new ToolCall("edit_file", Map.of(
+                            "path", "src/main/java/com/acme/App.java",
+                            "mode", "overwrite",
+                            "replace", "package com.acme;\npublic class App {\n    int value() { return 99; }\n}\n"))),
+                            ChatMetrics.empty());
+                }
+                if (coderRound > 0) {
+                    return new ChatTurnResult("Updated App.java.", List.of(), ChatMetrics.empty());
+                }
+                return new ChatTurnResult("Files: src/main/java/com/acme/App.java\nSteps:\n1. Return 99",
+                        List.of(), ChatMetrics.empty());
+            }
+        };
+
+        WorkspaceGuard guard = new WorkspaceGuard(root);
+        UndoHistory undo = new UndoHistory();
+        SessionContext ctx = new SessionContext(guard, pack, undo);
+        ApprovalPrompt alwaysApprove = (title, details, warn) -> true;
+        EditFileTool editTool = new EditFileTool(guard, undo, alwaysApprove, false);
+        RunBuildTestTool buildTestTool = new RunBuildTestTool(guard, pack, alwaysApprove);
+
+        ToolRegistry registry = new ToolRegistry();
+        registry.register(new ReadFileTool(guard));
+        registry.register(editTool);
+        registry.register(buildTestTool);
+
+        TerminalPrinter printer = new TerminalPrinter(new PrintWriter(new StringWriter()), false);
+        DualModelOrchestrator orchestrator = new DualModelOrchestrator(
+                fakeClient, ctx, registry, editTool, buildTestTool, printer);
+
+        String result = orchestrator.runCodeTask("Return 99", "liquid", "liquid", false, CancellationToken.none());
+        assertTrue(Files.readString(app).contains("return 99;"));
+        assertTrue(result.contains("PASSED (exit 0)"));
+    }
 }

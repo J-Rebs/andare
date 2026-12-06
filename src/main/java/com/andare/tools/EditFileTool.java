@@ -62,7 +62,7 @@ public final class EditFileTool implements Tool {
                         "path", "Relative path inside the workspace",
                         "search", "Exact existing text to replace (leave empty when creating a new file with mode=new)",
                         "replace", "Replacement text (or full content when mode=new)",
-                        "mode", "Optional: 'replace' (default) or 'new'"),
+                        "mode", "Optional: 'replace' (default), 'new', or 'overwrite'"),
                 List.of("path", "replace"));
     }
 
@@ -150,7 +150,8 @@ public final class EditFileTool implements Tool {
             String search,
             String replace,
             String mode) throws IOException {
-        if ("new".equalsIgnoreCase(mode) || (!exists && (search == null || search.isEmpty()))) {
+        if ("new".equalsIgnoreCase(mode) || "overwrite".equalsIgnoreCase(mode)
+                || (!exists && (search == null || search.isEmpty()))) {
             return replace;
         }
         if (!exists) {

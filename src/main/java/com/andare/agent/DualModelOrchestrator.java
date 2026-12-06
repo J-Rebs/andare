@@ -214,8 +214,16 @@ public final class DualModelOrchestrator {
             if (!groundedFiles.isEmpty()) {
                 coderUser.append("Current Workspace Source:\n").append(groundedFiles).append("\n\n");
             }
-            coderUser.append("Write the exact <<<EDIT / <<<NEW_FILE blocks to complete the task.");
+            coderUser.append("Use edit_file (or <<<EDIT / <<<NEW_FILE blocks) to apply the exact code changes.");
             coderMessages.add(ChatMessage.of(ChatMessage.Role.USER, coderUser.toString()));
+
+            List<ToolDefinition> coderToolDefs = new ArrayList<>();
+            for (ToolDefinition def : tools.definitions(false)) {
+                if (!"project_structure".equals(def.name())) {
+                    coderToolDefs.add(def);
+                }
+            }
+            coderToolDefs.add(editTool.definition());
 
             StringBuilder summary = new StringBuilder();
             summary.append("Plan:\n").append(plan.toCoderBrief()).append("\n\n");
@@ -225,57 +233,88 @@ public final class DualModelOrchestrator {
                 if (token != null && token.isCancelled()) {
                     break;
                 }
-                AtomicBoolean streamed = new AtomicBoolean(false);
-                ChatTurnResult coderTurn = client.withReplyBudget(coderReplyBudget)
-                        .chatWithTools(
-                                coderModel,
-                                coderMessages,
-                                List.of(),
-                                piece -> {
-                                    if (!piece.isEmpty()) {
-                                        streamed.set(true);
-                                        printer.writer().print(piece);
-                                        printer.writer().flush();
-                                    }
-                                },
-                                coderObserver,
-                                token);
-                String coderReply = coderTurn.content();
-                if (streamed.get()) {
-                    printer.writer().println();
-                    printer.writer().flush();
-                }
-                printMetricsIfPresent("coder", coderTurn.metrics());
-                coderMessages.add(ChatMessage.of(ChatMessage.Role.ASSISTANT, coderReply));
+                int appliedCount = 0;
+                String lastText = "";
+                boolean lastStreamed = false;
 
-                List<ProposedEdit> edits = DiffParser.parse(coderReply);
-                if (edits.isEmpty()) {
-                    if (!streamed.get()) {
-                        summary.append("Coder response:\n").append(coderReply).append('\n');
-                    } else {
-                        summary.append("No <<<EDIT blocks emitted.\n");
+                for (int round = 0; round < 5; round++) {
+                    if (token != null && token.isCancelled()) {
+                        break;
+                    }
+                    AtomicBoolean streamed = new AtomicBoolean(false);
+                    ChatTurnResult coderTurn = client.withReplyBudget(coderReplyBudget)
+                            .chatWithTools(
+                                    coderModel,
+                                    coderMessages,
+                                    coderToolDefs,
+                                    piece -> {
+                                        if (!piece.isEmpty()) {
+                                            streamed.set(true);
+                                            printer.writer().print(piece);
+                                            printer.writer().flush();
+                                        }
+                                    },
+                                    coderObserver,
+                                    token);
+                    String coderReply = coderTurn.content();
+                    lastText = coderReply;
+                    lastStreamed = streamed.get();
+                    if (lastStreamed) {
+                        printer.writer().println();
+                        printer.writer().flush();
+                    }
+                    printMetricsIfPresent("coder", coderTurn.metrics());
+
+                    if (coderTurn.hasToolCalls()) {
+                        coderMessages.add(ChatMessage.assistantToolCalls(coderReply, coderTurn.toolCalls()));
+                        for (ToolCall tc : coderTurn.toolCalls()) {
+                            if ("edit_file".equals(tc.name())) {
+                                try {
+                                    String outcomeText = editTool.execute(tc.arguments());
+                                    printer.info(outcomeText);
+                                    summary.append("- ").append(outcomeText).append('\n');
+                                    if (outcomeText.startsWith("Applied edit")) {
+                                        appliedCount++;
+                                    }
+                                    coderMessages.add(ChatMessage.toolResult("[edit_file]\n" + outcomeText));
+                                } catch (IOException e) {
+                                    String err = "Edit failed: " + e.getMessage();
+                                    printer.warn(err);
+                                    summary.append("- ").append(err).append('\n');
+                                    coderMessages.add(ChatMessage.toolResult("[edit_file error]\n" + err));
+                                }
+                            } else {
+                                String toolOut = executeReadOnlyTool(tc);
+                                coderMessages.add(ChatMessage.toolResult("[" + tc.name() + "]\n" + toolOut));
+                            }
+                        }
+                        continue;
+                    }
+
+                    coderMessages.add(ChatMessage.of(ChatMessage.Role.ASSISTANT, coderReply));
+                    List<ProposedEdit> edits = DiffParser.parse(coderReply);
+                    for (ProposedEdit edit : edits) {
+                        try {
+                            String outcomeText = editTool.applyDirect(
+                                    edit.path(), edit.search(), edit.replace(), edit.newFile());
+                            printer.info(outcomeText);
+                            summary.append("- ").append(outcomeText).append('\n');
+                            if (outcomeText.startsWith("Applied edit")) {
+                                appliedCount++;
+                            }
+                        } catch (IOException e) {
+                            String err = "Edit failed for " + edit.path() + ": " + e.getMessage();
+                            printer.warn(err);
+                            summary.append("- ").append(err).append('\n');
+                        }
                     }
                     break;
                 }
 
-                int appliedCount = 0;
-                for (ProposedEdit edit : edits) {
-                    try {
-                        String outcomeText = editTool.applyDirect(
-                                edit.path(), edit.search(), edit.replace(), edit.newFile());
-                        printer.info(outcomeText);
-                        summary.append("- ").append(outcomeText).append('\n');
-                        if (outcomeText.startsWith("Applied edit")) {
-                            appliedCount++;
-                        }
-                    } catch (IOException e) {
-                        String err = "Edit failed for " + edit.path() + ": " + e.getMessage();
-                        printer.warn(err);
-                        summary.append("- ").append(err).append('\n');
-                    }
-                }
-
                 if (appliedCount == 0) {
+                    if (!lastStreamed && !lastText.isBlank()) {
+                        summary.append("Coder response:\n").append(lastText).append('\n');
+                    }
                     break;
                 }
                 context.invalidateStructure();
@@ -511,30 +550,19 @@ public final class DualModelOrchestrator {
 
     private static String buildCoderSystemPrompt(boolean reasoningCoder) {
         String thinkGuidance = reasoningCoder
-                ? "- Keep your [THINK]...[/THINK] reasoning concise (at most 6-8 short lines) so you finish every <<<EDIT block completely.\n"
+                ? "- Keep any [THINK]...[/THINK] reasoning concise (at most 6-8 short lines).\n"
                 : "";
         return """
-                You are Andare's local Java Coder. Produce clean, complete, idiomatic Java 21 code changes.
-                Output changes using ONLY these exact block delimiters (outside any [THINK] block) so Andare can preview unified diffs:
-
-                <<<EDIT src/main/java/path/ToFile.java
-                <<<SEARCH
-                exact existing lines to replace
-                ===
-                replacement lines
-                >>>REPLACE
-                >>>END
-
-                Or for brand-new files:
-                <<<NEW_FILE src/main/java/path/ToNewFile.java
-                full file contents
-                >>>END
+                You are Andare's local Java Coder. Produce clean, complete, idiomatic Java 21 code.
+                To apply changes, call the `edit_file` tool (use mode='replace' with exact `search` text,
+                mode='new' for new files, or mode='overwrite' to rewrite a small file). If you need to see
+                more files or interfaces (such as Tool.java or context classes), call `list_files`,
+                `read_file`, or `read_symbol` first instead of guessing!
 
                 Rules:
                 """ + thinkGuidance + """
-                - Always use slash-separated workspace file paths (e.g. src/main/java/com/foo/Bar.java), NEVER dot-separated package names.
+                - Always use real slash-separated workspace file paths (e.g. src/main/java/com/foo/Bar.java).
                 - Write code comments ONLY when they clarify non-obvious logic for human readers of the codebase. NEVER write meta-comments or notes to yourself like "// Add method here", "// Replace with actual...", or "// TODO".
-                - Quote exact existing lines inside <<<SEARCH.
                 - Keep edits minimal and preserve unrelated code.
                 """;
     }
