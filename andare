@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+JAR_PATH="$SCRIPT_DIR/target/andare-cli.jar"
+
+if [[ ! -f "$JAR_PATH" ]]; then
+  echo "Building Andare CLI..." >&2
+  (cd "$SCRIPT_DIR" && mvn -q package -DskipTests)
+fi
+
+exec java -jar "$JAR_PATH" "$@"

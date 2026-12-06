@@ -1,0 +1,138 @@
+package com.andare.agent;
+
+import com.andare.lang.LanguagePack;
+import com.andare.lang.LogIssue;
+import com.andare.lang.ProjectStructure;
+import com.andare.lang.SourceSymbol;
+import com.andare.model.CancellationToken;
+import com.andare.model.ChatMessage;
+import com.andare.model.ChatMetrics;
+import com.andare.model.ChatTurnResult;
+import com.andare.model.ModelClient;
+import com.andare.model.ToolDefinition;
+import com.andare.tools.ApprovalPrompt;
+import com.andare.tools.EditFileTool;
+import com.andare.tools.ProjectStructureTool;
+import com.andare.tools.ReadFileTool;
+import com.andare.tools.RunBuildTestTool;
+import com.andare.tools.ToolRegistry;
+import com.andare.tools.UndoHistory;
+import com.andare.tools.WorkspaceGuard;
+import com.andare.ui.TerminalPrinter;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.io.IOException;
+import java.io.PrintWriter;
+import java.io.StringWriter;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.function.Consumer;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+class DualModelOrchestratorTest {
+
+    @Test
+    void sequencesPlannerUnloadCoderApplyAndVerify(@TempDir Path root) throws IOException {
+        Path app = root.resolve("App.java");
+        Files.writeString(app, "public class App {\n    int value() { return 1; }\n}\n");
+
+        LanguagePack pack = new LanguagePack() {
+            @Override public String id() { return "java"; }
+            @Override public String displayName() { return "Java"; }
+            @Override public Set<String> fileExtensions() { return Set.of(".java"); }
+            @Override public boolean detectProject(Path dir) { return true; }
+            @Override public ProjectStructure analyzeProject(Path dir) {
+                return new ProjectStructure("java", "Maven", "Java 21", dir,
+                        List.of(), List.of(dir), List.of(), List.of(), Map.of(), List.of(), Map.of());
+            }
+            @Override public List<SourceSymbol> parseFile(Path file, String content) { return List.of(); }
+            @Override public List<LogIssue> parseLog(String logContent, Path projectRoot) { return List.of(); }
+            @Override public Optional<List<String>> defaultBuildCommand(Path dir) {
+                return Optional.of(List.of("/bin/sh", "-c", "echo build-ok"));
+            }
+            @Override public Optional<List<String>> defaultTestCommand(Path dir, String targetTest) {
+                return Optional.of(List.of("/bin/sh", "-c", "echo tests-passed"));
+            }
+        };
+
+        List<String> events = new ArrayList<>();
+        ModelClient fakeClient = new ModelClient() {
+            @Override public String providerName() { return "fake"; }
+            @Override public String endpoint() { return "http://localhost"; }
+            @Override public String connectionHint() { return ""; }
+            @Override public boolean supportsPull() { return false; }
+            @Override public boolean isServerReachable() { return true; }
+            @Override public List<String> listModels() { return List.of("ministral", "codestral"); }
+            @Override public boolean isModelAvailable(String m) { return true; }
+            @Override public void pullModel(String m, Consumer<PullProgress> c) {}
+            @Override public String chat(String m, List<ChatMessage> msgs, Consumer<String> tc) { return ""; }
+
+            @Override
+            public void unloadModel(String modelName) {
+                events.add("unload:" + modelName);
+            }
+
+            @Override
+            public ChatTurnResult chatWithTools(
+                    String modelName, List<ChatMessage> msgs, List<ToolDefinition> defs,
+                    Consumer<String> tc, CancellationToken tok) {
+                events.add("chat:" + modelName);
+                if ("ministral".equals(modelName)) {
+                    return new ChatTurnResult("""
+                            Files: App.java
+                            Steps:
+                            1. Return 42 instead of 1 in App.java
+                            Verify: AppTest
+                            """, List.of(), ChatMetrics.empty());
+                }
+                return new ChatTurnResult("""
+                        <<<EDIT App.java
+                        <<<SEARCH
+                            int value() { return 1; }
+                        ===
+                            int value() { return 42; }
+                        >>>REPLACE
+                        >>>END
+                        """, List.of(), ChatMetrics.empty());
+            }
+        };
+
+        WorkspaceGuard guard = new WorkspaceGuard(root);
+        UndoHistory undo = new UndoHistory();
+        SessionContext ctx = new SessionContext(guard, pack, undo);
+        ApprovalPrompt alwaysApprove = (title, details, warn) -> true;
+        EditFileTool editTool = new EditFileTool(guard, undo, alwaysApprove, false);
+        RunBuildTestTool buildTestTool = new RunBuildTestTool(guard, pack, alwaysApprove);
+
+        ToolRegistry registry = new ToolRegistry();
+        registry.register(new ProjectStructureTool(guard, pack));
+        registry.register(new ReadFileTool(guard));
+        registry.register(editTool);
+        registry.register(buildTestTool);
+
+        TerminalPrinter printer = new TerminalPrinter(new PrintWriter(new StringWriter()), false);
+        DualModelOrchestrator orchestrator = new DualModelOrchestrator(
+                fakeClient, ctx, registry, editTool, buildTestTool, printer);
+
+        String result = orchestrator.runCodeTask(
+                "Change value() to return 42",
+                "ministral",
+                "codestral",
+                true,
+                CancellationToken.none());
+
+        assertEquals(
+                List.of("chat:ministral", "unload:ministral", "chat:codestral", "unload:codestral"),
+                events);
+        assertTrue(Files.readString(app).contains("return 42;"));
+        assertTrue(result.contains("PASSED (exit 0)"));
+    }
+}
