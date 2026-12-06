@@ -15,7 +15,7 @@ class ModelProfileTest {
         HardwareProfile thirtyTwoGb = new HardwareProfile(32L * HardwareProfile.BYTES_PER_GIB, 12, true);
 
         assertEquals(ModelPreset.LIQUID, ModelPreset.recommendedPlannerFor(eightGbM2));
-        assertEquals(ModelPreset.LIQUID, ModelPreset.recommendedCoderFor(eightGbM2));
+        assertEquals(ModelPreset.MINISTRAL_PLANNER, ModelPreset.recommendedCoderFor(eightGbM2));
         assertEquals(ModelPreset.MINISTRAL_PLANNER, ModelPreset.recommendedPlannerFor(sixteenGb));
         assertEquals(ModelPreset.MELLUM, ModelPreset.recommendedCoderFor(sixteenGb));
         assertEquals(ModelPreset.CODESTRAL_22B, ModelPreset.recommendedCoderFor(thirtyTwoGb));
@@ -35,14 +35,14 @@ class ModelProfileTest {
 
         ModelInferenceOptions ministral = registry.resolve(ModelPreset.MINISTRAL_PLANNER.modelId())
                 .inferenceOptions(ModelPreset.MINISTRAL_PLANNER.modelId(), eightGbM2);
-        assertEquals(6144, ministral.numCtx());
+        assertEquals(8192, ministral.numCtx());
         assertEquals(20, ministral.numGpu());
         assertEquals(4, ministral.numThread());
-        assertEquals(1600, ministral.numPredict());
+        assertEquals(1800, ministral.numPredict());
 
         ModelInferenceOptions reasoning = registry.resolve(ModelPreset.MINISTRAL_REASONING.modelId())
                 .inferenceOptions(ModelPreset.MINISTRAL_REASONING.modelId(), eightGbM2);
-        assertEquals(6144, reasoning.numCtx());
+        assertEquals(8192, reasoning.numCtx());
         assertEquals(20, reasoning.numGpu());
         assertEquals(2200, reasoning.numPredict());
         assertTrue(ModelPreset.MINISTRAL_REASONING.memoryAdvisory(eightGbM2).isEmpty());

@@ -98,14 +98,14 @@ public enum ModelPreset {
     /**
      * Picks the fastest safe default local coding model for the host's RAM:
      * <ul>
-     *   <li>&lt;= 10 GiB (e.g., 8 GB Mac): {@link #LIQUID} (~0.68 GiB on Metal GPU, 0s swap)</li>
+     *   <li>&lt;= 10 GiB (e.g., 8 GB Mac): {@link #MINISTRAL_PLANNER} (~2.15 GiB, 8K ctx on Metal GPU, paired with Liquid planner)</li>
      *   <li>11–22 GiB (e.g., 16 GB Mac): {@link #MELLUM} (~6.55 GiB)</li>
      *   <li>24 GiB+: {@link #CODESTRAL_22B} (~13.3 GiB)</li>
      * </ul>
      */
     public static ModelPreset recommendedCoderFor(HardwareProfile hardware) {
         if (hardware.isConstrainedMemory()) {
-            return LIQUID;
+            return MINISTRAL_PLANNER;
         }
         if (hardware.isModerateMemory()) {
             return MELLUM;

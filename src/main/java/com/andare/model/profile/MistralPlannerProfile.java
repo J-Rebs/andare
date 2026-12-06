@@ -31,11 +31,11 @@ public final class MistralPlannerProfile implements ModelProfile {
         double temp = reasoning ? REASONING_CODER_TEMPERATURE : PLANNER_TEMPERATURE;
 
         if (hardware.isConstrainedMemory()) {
-            int numCtx = compact3b ? 6144 : 2048;
+            int numCtx = compact3b ? 8192 : 2048;
             int numGpu = (hardware.appleSilicon() && compact3b) ? 20 : 0;
             int numBatch = compact3b ? 256 : 128;
             String keepAlive = compact3b ? "5m" : "1m";
-            int numPredict = compact3b ? (reasoning ? 2200 : 1600) : 700;
+            int numPredict = compact3b ? (reasoning ? 2200 : 1800) : 700;
             return new ModelInferenceOptions(
                     numCtx,
                     numGpu,

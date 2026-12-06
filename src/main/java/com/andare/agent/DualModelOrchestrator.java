@@ -47,6 +47,7 @@ public final class DualModelOrchestrator {
     private final EditFileTool editTool;
     private final RunBuildTestTool buildTestTool;
     private final TerminalPrinter printer;
+    private final RepoMapper repoMapper;
 
     public DualModelOrchestrator(
             ModelClient client,
@@ -55,17 +56,29 @@ public final class DualModelOrchestrator {
             EditFileTool editTool,
             RunBuildTestTool buildTestTool,
             TerminalPrinter printer) {
+        this(client, context, tools, editTool, buildTestTool, printer, new RepoMapper());
+    }
+
+    public DualModelOrchestrator(
+            ModelClient client,
+            SessionContext context,
+            ToolRegistry tools,
+            EditFileTool editTool,
+            RunBuildTestTool buildTestTool,
+            TerminalPrinter printer,
+            RepoMapper repoMapper) {
         this.client = client;
         this.context = context;
         this.tools = tools;
         this.editTool = editTool;
         this.buildTestTool = buildTestTool;
         this.printer = printer;
+        this.repoMapper = repoMapper;
     }
 
     private record ToolExcerpt(String toolName, String content) {}
 
-    private record PlanOutcome(CodingPlan plan, List<ToolExcerpt> gatheredExcerpts) {}
+    private record PlanOutcome(CodingPlan plan, List<ToolExcerpt> gatheredExcerpts, String repoMap) {}
 
     public CodingPlan runPlanOnly(String task, String plannerModel, CancellationToken token) throws IOException {
         return runPlanWithFindings(task, plannerModel, token).plan();
@@ -73,9 +86,11 @@ public final class DualModelOrchestrator {
 
     private PlanOutcome runPlanWithFindings(String task, String plannerModel, CancellationToken token)
             throws IOException {
-        printer.phaseBanner("PLAN", plannerModel);
         ProjectStructure structure = context.structure();
-        String systemPrompt = buildPlannerSystemPrompt(structure);
+        String repoMap = repoMapper.getOrBuild(
+                context.guard(), structure, client, plannerModel, printer, false, token);
+        printer.phaseBanner("PLAN", plannerModel);
+        String systemPrompt = buildPlannerSystemPrompt(structure, repoMap);
 
         List<ChatMessage> messages = new ArrayList<>();
         messages.add(ChatMessage.of(ChatMessage.Role.SYSTEM, systemPrompt));
@@ -159,7 +174,7 @@ public final class DualModelOrchestrator {
                     parsed.verifyTarget(),
                     "");
         }
-        return new PlanOutcome(parsed, gatheredExcerpts);
+        return new PlanOutcome(parsed, gatheredExcerpts, repoMap);
     }
 
     public String runCodeTask(
@@ -199,6 +214,9 @@ public final class DualModelOrchestrator {
             coderMessages.add(ChatMessage.of(ChatMessage.Role.SYSTEM, buildCoderSystemPrompt(reasoningCoder)));
 
             StringBuilder coderUser = new StringBuilder();
+            if (outcome.repoMap() != null && !outcome.repoMap().isBlank()) {
+                coderUser.append("Repo Architecture Map:\n").append(outcome.repoMap()).append("\n\n");
+            }
             coderUser.append(plan.toCoderBrief()).append("\n\n");
             if (!loadedPaths.isEmpty()) {
                 coderUser.append("Workspace files loaded (use ONLY these exact relative paths in <<<EDIT):\n");
@@ -530,7 +548,10 @@ public final class DualModelOrchestrator {
         return lower.contains("reasoning") || lower.contains("thinking");
     }
 
-    private static String buildPlannerSystemPrompt(ProjectStructure structure) {
+    private static String buildPlannerSystemPrompt(ProjectStructure structure, String repoMap) {
+        String mapSection = (repoMap != null && !repoMap.isBlank())
+                ? "Repo Architecture Map:\n" + repoMap + "\n\n"
+                : "";
         return """
                 You are Andare's local Java Planner. The project structure is ALREADY shown below —
                 do NOT look up the whole project again. Use at most 2-4 targeted list_files, read_symbol,
@@ -544,8 +565,7 @@ public final class DualModelOrchestrator {
                 2. <concrete change>
                 Verify: <specific test class or leave blank for full suite>
 
-                Current project summary:
-                """ + structure.toCompactSummary(1600);
+                """ + mapSection + "Current project summary:\n" + structure.toCompactSummary(1400);
     }
 
     private static String buildCoderSystemPrompt(boolean reasoningCoder) {

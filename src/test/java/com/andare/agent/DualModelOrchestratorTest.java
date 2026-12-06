@@ -119,9 +119,13 @@ class DualModelOrchestratorTest {
         registry.register(editTool);
         registry.register(buildTestTool);
 
+        RepoMapper preCachedMapper = new RepoMapper(root.resolve("maps"));
+        Files.createDirectories(root.resolve("maps"));
+        Files.writeString(preCachedMapper.mapFileFor(guard.root()), "## Entrypoints\nApp.java\n");
+
         TerminalPrinter printer = new TerminalPrinter(new PrintWriter(new StringWriter()), false);
         DualModelOrchestrator orchestrator = new DualModelOrchestrator(
-                fakeClient, ctx, registry, editTool, buildTestTool, printer);
+                fakeClient, ctx, registry, editTool, buildTestTool, printer, preCachedMapper);
 
         String result = orchestrator.runCodeTask(
                 "Change value() to return 42",
@@ -206,10 +210,14 @@ class DualModelOrchestratorTest {
         registry.register(editTool);
         registry.register(buildTestTool);
 
+        RepoMapper preCachedMapper = new RepoMapper(root.resolve("maps"));
+        Files.createDirectories(root.resolve("maps"));
+        Files.writeString(preCachedMapper.mapFileFor(guard.root()), "## Entrypoints\nApp.java\n");
+
         StringWriter outBuf = new StringWriter();
         TerminalPrinter printer = new TerminalPrinter(new PrintWriter(outBuf), false);
         DualModelOrchestrator orchestrator = new DualModelOrchestrator(
-                fakeClient, ctx, registry, editTool, buildTestTool, printer);
+                fakeClient, ctx, registry, editTool, buildTestTool, printer, preCachedMapper);
 
         orchestrator.runCodeTask("Inspect App", "ministral", "codestral", true, CancellationToken.none());
         assertEquals(1, coderPromptCaptured.size());
@@ -286,9 +294,13 @@ class DualModelOrchestratorTest {
         registry.register(editTool);
         registry.register(buildTestTool);
 
+        RepoMapper preCachedMapper = new RepoMapper(root.resolve("maps"));
+        Files.createDirectories(root.resolve("maps"));
+        Files.writeString(preCachedMapper.mapFileFor(guard.root()), "## Entrypoints\nApp.java\n");
+
         TerminalPrinter printer = new TerminalPrinter(new PrintWriter(new StringWriter()), false);
         DualModelOrchestrator orchestrator = new DualModelOrchestrator(
-                fakeClient, ctx, registry, editTool, buildTestTool, printer);
+                fakeClient, ctx, registry, editTool, buildTestTool, printer, preCachedMapper);
 
         String result = orchestrator.runCodeTask("Return 99", "liquid", "liquid", false, CancellationToken.none());
         assertTrue(Files.readString(app).contains("return 99;"));

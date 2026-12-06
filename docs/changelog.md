@@ -2,6 +2,10 @@
 
 A concise running log of architectural changes, model presets, and local-inference findings as Andare evolves.
 
+## 2026-12-06 — Cached AI Repo Map (`Liquid` Mapper) + 8K-Context `Ministral 3B` Coder Pair
+- **Cached AI Repo Representation (`RepoMapper` + `/map [refresh]`)**: Liquid (`LFM2.5-1.2B`) distills a factual ~350-word architectural cheat-sheet (Entrypoints & State Owners, Key Interfaces & Contracts, Package Layout, Build & Test Conventions) once per project into `~/.andare/maps/<project>-<hash>.md` (zero untracked files in target repos) and injects it into both `[PLAN]` and `[CODE]`.
+- **8 GB Default Pair (`Liquid` Mapper/Planner + `Ministral 3B` 8K Coder)**: Widened `MinistralPlannerProfile` on 8 GB Macs to `num_ctx=8192` (`20` Metal GPU layers, `num_predict=1800`) and paired `LIQUID` as Planner/Mapper with `MINISTRAL_PLANNER` as Coder (`ModelPreset.recommendedCoderFor`).
+
 ## 2026-12-06 — Max-Grug 8 GB Pivot: Liquid AI (`LFM2.5-1.2B`) Default, `ask_user` & `list_files` Tools, & Class-Header Grounding
 - **Singular 8 GB default -> `liquid` (`ModelPreset` + `LiquidLocalProfile`)**: Added `hf.co/LiquidAI/LFM2.5-1.2B-Instruct-GGUF:Q4_K_M` (`~0.68 GiB`, full Metal GPU `num_gpu=99`, `num_ctx=8192`, `num_batch=512`) as the singular default for both Planner and Coder on `<= 10 GiB` Macs (0s swap, lowest RAM footprint), plus `liquid-2.6b` (`~1.46 GiB`) and one-command `/use ministral` upgrade for richer `/helper` explanations.
 - **Ask-before-guessing & directory awareness (`AskUserTool` + `ListFilesTool`)**: Added `ask_user` so Andare can ask clarifying questions when a task or target class is ambiguous, and `list_files` so it can inspect exact package directories when deciding where files live or belong.

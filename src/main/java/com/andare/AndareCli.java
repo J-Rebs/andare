@@ -3,6 +3,7 @@ package com.andare;
 import com.andare.agent.AgentMode;
 import com.andare.agent.CodingPlan;
 import com.andare.agent.DualModelOrchestrator;
+import com.andare.agent.RepoMapper;
 import com.andare.agent.SessionContext;
 import com.andare.helper.CodeExplainer;
 import com.andare.lang.LanguagePack;
@@ -136,8 +137,9 @@ public final class AndareCli {
         }
 
         // 3. Model-backed paths: ensure local server & models are ready
+        RepoMapper repoMapper = new RepoMapper();
         DualModelOrchestrator orchestrator = new DualModelOrchestrator(
-                client, context, registry, editTool, buildTestTool, printer);
+                client, context, registry, editTool, buildTestTool, printer, repoMapper);
         CodeExplainer explainer = new CodeExplainer(client, context, registry, printer);
 
         try {
@@ -176,7 +178,7 @@ public final class AndareCli {
 
             // 4. Interactive REPL
             printBanner(context);
-            return runRepl(context, orchestrator, explainer, structureTool, readSymbolTool, readFileTool, analyzeLogTool, buildTestTool);
+            return runRepl(context, orchestrator, explainer, repoMapper, structureTool, readSymbolTool, readFileTool, analyzeLogTool, buildTestTool);
         } finally {
             unloadQuietly(plannerModel);
             if (!coderModel.equals(plannerModel)) {
@@ -190,6 +192,7 @@ public final class AndareCli {
             SessionContext context,
             DualModelOrchestrator orchestrator,
             CodeExplainer explainer,
+            RepoMapper repoMapper,
             ProjectStructureTool structureTool,
             ReadSymbolTool readSymbolTool,
             ReadFileTool readFileTool,
@@ -222,6 +225,19 @@ public final class AndareCli {
                     case "/mode" -> handleModeCommand(arg);
                     case "/helper" -> handleHelperToggle(arg);
                     case "/structure" -> printer.println(structureTool.execute(Map.of()));
+                    case "/map" -> {
+                        if (!runtimeChecked) {
+                            if (!ensureRuntimeAndModel(plannerModel)) {
+                                break;
+                            }
+                            runtimeChecked = true;
+                        }
+                        boolean force = "refresh".equalsIgnoreCase(arg) || "--refresh".equalsIgnoreCase(arg);
+                        String map = repoMapper.getOrBuild(
+                                context.guard(), context.structure(), client, plannerModel,
+                                printer, force, CancellationToken.none());
+                        printer.println(map);
+                    }
                     case "/symbol" -> {
                         if (arg.isEmpty()) {
                             printer.warn("Usage: /symbol <ClassName or ClassName#method>");
@@ -461,6 +477,7 @@ public final class AndareCli {
         printer.println("""
                 Commands:
                   /structure                  Show project build system, packages, classes & test pairings
+                  /map [refresh]              Show or rebuild cached AI repo architecture map (~/.andare/maps)
                   /symbol <Class[#method]>    Inspect and pin a class or method with line numbers
                   /file <path> [start-end]    Inspect and pin a file slice
                   /log <path> [ERROR|WARN]    Analyze a log/stack trace and pin resolved source frames
