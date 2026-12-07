@@ -487,7 +487,7 @@ public final class AndareCli {
                   /undo                       Revert the last applied file edit
                   /use <preset|model>         Switch BOTH Planner & Coder (e.g. '/use liquid' or '/use ministral')
                   /planner <model>            Switch local Planner model
-                  /coder <preset|model>       Switch local Coder (liquid, liquid-2.6b, ministral, codestral-local, mellum)
+                  /coder <preset|model>       Switch local Coder (liquid, liquid-1.2b, liquid-2.6b, ministral, codestral-local, mellum)
                   /models                     List curated presets and installed local models
                   /status                     Show active models, tuning, and undo stack
                   /clear                      Clear session history and pinned context

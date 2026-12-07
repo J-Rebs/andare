@@ -10,15 +10,21 @@ public enum ModelPreset {
 
     LIQUID(
             "liquid",
+            "hf.co/LiquidAI/LFM3-1.7B-GGUF:Q4_K_M",
+            1.02,
+            "Liquid LFM3 1.7B (Q4_K_M, Metal GPU num_gpu=99) — ultra-fast 8 GB default (0s swap, JSON grammar)"),
+
+    LIQUID_1_2B(
+            "liquid-1.2b",
             "hf.co/LiquidAI/LFM2.5-1.2B-Instruct-GGUF:Q4_K_M",
             0.68,
-            "Liquid LFM2.5 1.2B Instruct (Q4_K_M, Metal GPU) — ultra-fast 8 GB default (0s swap)"),
+            "Liquid LFM2.5 1.2B Instruct (Q4_K_M, Metal GPU) — featherweight 0.68 GiB Liquid model"),
 
     LIQUID_2_6B(
             "liquid-2.6b",
             "hf.co/LiquidAI/LFM2-2.6B-GGUF:Q4_K_M",
             1.46,
-            "Liquid LFM2 2.6B (Q4_K_M, Metal GPU) — larger Liquid model for 8 GB Macs"),
+            "Liquid LFM2 2.6B (Q4_K_M, Metal GPU) — larger 2.6B Liquid model for 8 GB Macs"),
 
     MINISTRAL_PLANNER(
             "ministral",
@@ -98,14 +104,14 @@ public enum ModelPreset {
     /**
      * Picks the fastest safe default local coding model for the host's RAM:
      * <ul>
-     *   <li>&lt;= 10 GiB (e.g., 8 GB Mac): {@link #MINISTRAL_PLANNER} (~2.15 GiB, 8K ctx on Metal GPU, paired with Liquid planner)</li>
+     *   <li>&lt;= 10 GiB (e.g., 8 GB Mac): {@link #LIQUID} (LFM3-1.7B, ~1.02 GiB on Metal GPU, 0s swap)</li>
      *   <li>11–22 GiB (e.g., 16 GB Mac): {@link #MELLUM} (~6.55 GiB)</li>
      *   <li>24 GiB+: {@link #CODESTRAL_22B} (~13.3 GiB)</li>
      * </ul>
      */
     public static ModelPreset recommendedCoderFor(HardwareProfile hardware) {
         if (hardware.isConstrainedMemory()) {
-            return MINISTRAL_PLANNER;
+            return LIQUID;
         }
         if (hardware.isModerateMemory()) {
             return MELLUM;
@@ -130,8 +136,14 @@ public enum ModelPreset {
         if ("reasoning".equals(normalized)) {
             return Optional.of(MINISTRAL_REASONING);
         }
-        if ("lfm".equals(normalized) || "lfm2".equals(normalized) || "lfm2.5".equals(normalized)) {
+        if ("lfm".equals(normalized) || "lfm3".equals(normalized) || "lfm3-1.7b".equals(normalized)) {
             return Optional.of(LIQUID);
+        }
+        if ("lfm2.5".equals(normalized)) {
+            return Optional.of(LIQUID_1_2B);
+        }
+        if ("lfm2".equals(normalized)) {
+            return Optional.of(LIQUID_2_6B);
         }
         return Optional.empty();
     }

@@ -1,5 +1,7 @@
 package com.andare.model;
 
+import com.google.gson.JsonObject;
+
 import java.io.IOException;
 import java.util.List;
 import java.util.function.Consumer;
@@ -72,6 +74,21 @@ public interface ModelClient {
             }
         };
         return chatWithTools(modelName, messages, tools, wrappedConsumer, cancellationToken);
+    }
+
+    /**
+     * Grammar-constrained structured JSON generation (using Ollama's {@code format}
+     * JSON Schema parameter and {@code think: false} to suppress reasoning preambles).
+     */
+    default ChatTurnResult chatStructured(
+            String modelName,
+            List<ChatMessage> messages,
+            JsonObject jsonSchema,
+            int maxOutputTokens,
+            InferenceObserver observer,
+            CancellationToken cancellationToken) throws IOException {
+        ModelClient scoped = maxOutputTokens > 0 ? withReplyBudget(maxOutputTokens) : this;
+        return scoped.chatWithTools(modelName, messages, List.of(), piece -> {}, observer, cancellationToken);
     }
 
     default boolean isModelLoaded(String modelName) {

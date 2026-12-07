@@ -298,6 +298,41 @@ public class OllamaModelClient implements ModelClient {
             Consumer<String> tokenConsumer,
             InferenceObserver observer,
             CancellationToken cancellationToken) throws IOException {
+        Boolean suppressThinking = isLfm3Model(modelName) ? Boolean.FALSE : null;
+        return executeChat(modelName, messages, tools, null, null, suppressThinking, tokenConsumer, observer, cancellationToken);
+    }
+
+    @Override
+    public ChatTurnResult chatStructured(
+            String modelName,
+            List<ChatMessage> messages,
+            JsonObject jsonSchema,
+            int maxOutputTokens,
+            InferenceObserver observer,
+            CancellationToken cancellationToken) throws IOException {
+        Integer budgetOverride = maxOutputTokens > 0 ? maxOutputTokens : null;
+        return executeChat(
+                modelName,
+                messages,
+                List.of(),
+                jsonSchema,
+                budgetOverride,
+                Boolean.FALSE,
+                piece -> {},
+                observer,
+                cancellationToken);
+    }
+
+    private ChatTurnResult executeChat(
+            String modelName,
+            List<ChatMessage> messages,
+            List<ToolDefinition> tools,
+            JsonObject formatSchema,
+            Integer maxPredictOverride,
+            Boolean thinkFlag,
+            Consumer<String> tokenConsumer,
+            InferenceObserver observer,
+            CancellationToken cancellationToken) throws IOException {
         CancellationToken token = cancellationToken == null ? CancellationToken.none() : cancellationToken;
         InferenceObserver obs = observer == null ? InferenceObserver.NOOP : observer;
         if (token.isCancelled()) {
@@ -305,10 +340,20 @@ public class OllamaModelClient implements ModelClient {
         }
 
         ModelInferenceOptions resolvedOptions = resolveOptions(modelName);
+        if (maxPredictOverride != null && maxPredictOverride > 0) {
+            resolvedOptions = resolvedOptions.withOverrides(
+                    new ModelInferenceOptions(null, null, null, null, null, null, null, null, maxPredictOverride));
+        }
 
         JsonObject payload = new JsonObject();
         payload.addProperty("model", modelName);
         payload.addProperty("stream", true);
+        if (thinkFlag != null) {
+            payload.addProperty("think", thinkFlag);
+        }
+        if (formatSchema != null) {
+            payload.add("format", formatSchema);
+        }
 
         if (resolvedOptions.keepAlive() != null && !resolvedOptions.keepAlive().isBlank()) {
             payload.addProperty("keep_alive", resolvedOptions.keepAlive());
@@ -590,6 +635,10 @@ public class OllamaModelClient implements ModelClient {
     static String normalizeModelName(String modelName) {
         String trimmed = modelName.trim();
         return trimmed.contains(":") ? trimmed : trimmed + ":latest";
+    }
+
+    private static boolean isLfm3Model(String modelName) {
+        return modelName != null && modelName.toLowerCase().contains("lfm3");
     }
 
     private HttpResponse<InputStream> sendCancellable(HttpRequest request, CancellationToken token)

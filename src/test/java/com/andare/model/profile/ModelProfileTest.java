@@ -15,7 +15,8 @@ class ModelProfileTest {
         HardwareProfile thirtyTwoGb = new HardwareProfile(32L * HardwareProfile.BYTES_PER_GIB, 12, true);
 
         assertEquals(ModelPreset.LIQUID, ModelPreset.recommendedPlannerFor(eightGbM2));
-        assertEquals(ModelPreset.MINISTRAL_PLANNER, ModelPreset.recommendedCoderFor(eightGbM2));
+        assertEquals(ModelPreset.LIQUID, ModelPreset.recommendedCoderFor(eightGbM2));
+        assertTrue(ModelPreset.LIQUID.modelId().contains("LFM3-1.7B"));
         assertEquals(ModelPreset.MINISTRAL_PLANNER, ModelPreset.recommendedPlannerFor(sixteenGb));
         assertEquals(ModelPreset.MELLUM, ModelPreset.recommendedCoderFor(sixteenGb));
         assertEquals(ModelPreset.CODESTRAL_22B, ModelPreset.recommendedCoderFor(thirtyTwoGb));
@@ -28,9 +29,11 @@ class ModelProfileTest {
 
         ModelInferenceOptions liquid = registry.resolve(ModelPreset.LIQUID.modelId())
                 .inferenceOptions(ModelPreset.LIQUID.modelId(), eightGbM2);
-        assertEquals(8192, liquid.numCtx());
+        assertEquals(4096, liquid.numCtx());
         assertEquals(99, liquid.numGpu());
         assertEquals(512, liquid.numBatch());
+        assertEquals(0.1, liquid.temperature());
+        assertEquals(512, liquid.numPredict());
         assertTrue(ModelPreset.LIQUID.memoryAdvisory(eightGbM2).isEmpty());
 
         ModelInferenceOptions ministral = registry.resolve(ModelPreset.MINISTRAL_PLANNER.modelId())

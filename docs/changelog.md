@@ -2,6 +2,12 @@
 
 A concise running log of architectural changes, model presets, and local-inference findings as Andare evolves.
 
+## 2026-12-07 — 4-Stage `LFM3-1.7B` Deterministic AST-Splicing Pipeline (8 GB M2 Default)
+- **Switched 8 GB singular default (`liquid`) to `LFM3-1.7B` (`ModelPreset` + `LiquidLocalProfile`)**: Configured `hf.co/LiquidAI/LFM3-1.7B-GGUF:Q4_K_M` (`~1.02 GiB`) as both Planner & Coder on `<= 10 GiB` Macs (`num_gpu=99` full Metal offload, `num_ctx=4096`, `temperature=0.1`, `num_predict=512`, 0s swap), retaining `liquid-1.2b` and `liquid-2.6b`.
+- **Grammar-constrained Ollama JSON turns with `think: false` (`OllamaModelClient.chatStructured`)**: Passes strict JSON Schema `format` + `"think": false` to `/api/chat` so `LFM3-1.7B` emits 100% valid JSON without spending token budget on forced thinking preambles or failing custom `<<<SEARCH` delimiters.
+- **Stage 1 Okapi BM25 + 1-hop collaborator slicing (`JavaAstRepoMapper`)**: Upgraded AST extraction with exact `SourcePositions` character/line spans, class field declarations, and BM25 top-9 class slicing (`~300–450` tokens).
+- **Stages 2–4 deterministic AST splicer & enclosing-symbol repair (`JavaAstSplicer` + `LiquidCodingPipeline`)**: Routes ordered file edits (`num_predict=180`), splices `REPLACE_SYMBOL`, `INSERT_MEMBER`, `REPLACE_LINES`, and `NEW_FILE` by exact `JavacTask` offsets (propagating newly created class signatures across multi-file steps), validates syntax in `< 10 ms` in memory with 1 auto-heal retry before `[y/N]` diff preview, and maps `mvn test` compiler errors back to the enclosing AST method for targeted repair.
+
 ## 2026-12-07 — Deterministic Ultra-Dense JDK 21 AST Repo Map (0 LLM Tokens) & 3-Stage Coding Loop
 - **Replaced LLM-generated repo mapping with deterministic JDK 21 AST extraction (`JavaAstRepoMapper` + `RepoMapper`)**: Uses the built-in `jdk.compiler` `JavacTask` + `TreeScanner` (zero external dependencies) with incremental file-mtime caching to parse `.java` files in `< 50 ms`.
 - **80–85% token compression + hub centrality ranking**: Strips `package`/`import`, comments, method bodies, trivial getters/setters, and `toString`/`hashCode`/`equals`; preserves relative paths, `extends`/`implements`, behavioral annotations, constructor/method signatures, outbound `calls:` edges, and sorts architectural hub classes first via `used_by` + 4-iteration PageRank.

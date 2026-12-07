@@ -111,6 +111,19 @@ public final class EditFileTool implements Tool {
                 "mode", isNewFile ? "new" : "replace"));
     }
 
+    /**
+     * Previews a unified diff for an AST-spliced full file string, prompts {@code [y/N]},
+     * records an {@link UndoHistory} snapshot, and writes inside {@link WorkspaceGuard}.
+     */
+    public String applyPreparedContent(String rawPath, String preparedFullContent, boolean isNewFile)
+            throws IOException {
+        return execute(Map.of(
+                "path", rawPath,
+                "search", "",
+                "replace", preparedFullContent == null ? "" : preparedFullContent,
+                "mode", isNewFile ? "new" : "overwrite"));
+    }
+
     private Path resolveTargetPath(String rawPath, String mode) throws IOException {
         Path direct = guard.resolveInside(rawPath);
         if ("new".equalsIgnoreCase(mode)) {

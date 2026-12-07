@@ -71,19 +71,32 @@ public final class RunBuildTestTool implements Tool {
         return cmd.map(c -> "Run " + String.join(" ", c)).orElse("Run project " + action);
     }
 
+    public record BuildRunResult(boolean passed, boolean declined, String formattedOutput, List<LogIssue> issues) {}
+
     @Override
     public String execute(Map<String, String> arguments) throws IOException {
         String action = arguments == null ? "test" : arguments.getOrDefault("action", "test").trim();
         String target = arguments == null ? "" : arguments.getOrDefault("target", "").trim();
+        return runStructured(action, target).formattedOutput();
+    }
 
+    public BuildRunResult runStructured(String action, String target) throws IOException {
         Optional<List<String>> maybeCmd = resolveCommand(action, target);
         if (maybeCmd.isEmpty()) {
-            return "No build/test command detected for " + languagePack.displayName() + " at " + guard.root();
+            return new BuildRunResult(
+                    true,
+                    false,
+                    "No build/test command detected for " + languagePack.displayName() + " at " + guard.root(),
+                    List.of());
         }
         List<String> cmd = maybeCmd.get();
         String cmdDisplay = String.join(" ", cmd);
         if (!approvalPrompt.approve("Run build/test command", "$ " + cmdDisplay + " (in " + guard.root() + ")", "")) {
-            return "Build/test execution declined by user: " + cmdDisplay;
+            return new BuildRunResult(
+                    false,
+                    true,
+                    "Build/test execution declined by user: " + cmdDisplay,
+                    List.of());
         }
 
         ProcessBuilder pb = new ProcessBuilder(cmd);
@@ -128,13 +141,20 @@ public final class RunBuildTestTool implements Tool {
 
         String rawOut = buffer.toString(StandardCharsets.UTF_8);
         if (!finished) {
-            return "Command timed out after " + TIMEOUT_SECONDS + "s: " + cmdDisplay + "\n"
-                    + tail(rawOut, 1200);
+            return new BuildRunResult(
+                    false,
+                    false,
+                    "FAILED (timed out after " + TIMEOUT_SECONDS + "s): " + cmdDisplay + "\n" + tail(rawOut, 1200),
+                    List.of());
         }
 
         int exit = proc.exitValue();
         if (exit == 0) {
-            return "PASSED (exit 0): " + cmdDisplay + "\n" + tail(rawOut, 1200);
+            return new BuildRunResult(
+                    true,
+                    false,
+                    "PASSED (exit 0): " + cmdDisplay + "\n" + tail(rawOut, 1200),
+                    List.of());
         }
 
         List<LogIssue> issues = languagePack.parseLog(rawOut, guard.root());
@@ -145,7 +165,7 @@ public final class RunBuildTestTool implements Tool {
         } else {
             sb.append(tail(rawOut, MAX_OUTPUT_CHARS - 200));
         }
-        return sb.toString();
+        return new BuildRunResult(false, false, sb.toString(), issues);
     }
 
     private Optional<List<String>> resolveCommand(String action, String target) {

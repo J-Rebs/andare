@@ -84,4 +84,25 @@ class OllamaModelClientTest {
         client.unloadModel("ministral");
         assertTrue(lastChatPayload.get().contains("\"keep_alive\":0"));
     }
+
+    @Test
+    void chatStructuredSendsGrammarFormatAndDisablesThinking() throws IOException {
+        OllamaModelClient client = new OllamaModelClient(baseUrl);
+        com.google.gson.JsonObject schema = new com.google.gson.JsonObject();
+        schema.addProperty("type", "object");
+
+        ChatTurnResult res = client.chatStructured(
+                "hf.co/LiquidAI/LFM3-1.7B-GGUF:Q4_K_M",
+                List.of(ChatMessage.of(ChatMessage.Role.USER, "Route task")),
+                schema,
+                180,
+                InferenceObserver.NOOP,
+                CancellationToken.none());
+
+        assertEquals("Hello Andare!", res.content());
+        String payload = lastChatPayload.get();
+        assertTrue(payload.contains("\"think\":false"), payload);
+        assertTrue(payload.contains("\"format\":{\"type\":\"object\"}"), payload);
+        assertTrue(payload.contains("\"num_predict\":180"), payload);
+    }
 }

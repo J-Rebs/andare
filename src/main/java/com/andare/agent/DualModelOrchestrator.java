@@ -1,7 +1,9 @@
 package com.andare.agent;
 
 import com.andare.agent.DiffParser.ProposedEdit;
+import com.andare.agent.LiquidCodingPipeline.PlannedFileStep;
 import com.andare.lang.ProjectStructure;
+import com.andare.lang.java.JavaLanguagePack;
 import com.andare.model.CancellationToken;
 import com.andare.model.ChatMessage;
 import com.andare.model.ChatMetrics;
@@ -10,6 +12,7 @@ import com.andare.model.InferenceObserver;
 import com.andare.model.ModelClient;
 import com.andare.model.ToolCall;
 import com.andare.model.ToolDefinition;
+import com.andare.model.profile.LiquidLocalProfile;
 import com.andare.tools.EditFileTool;
 import com.andare.tools.ReadFileTool;
 import com.andare.tools.ReadSymbolTool;
@@ -80,7 +83,28 @@ public final class DualModelOrchestrator {
 
     private record PlanOutcome(CodingPlan plan, List<ToolExcerpt> gatheredExcerpts, String repoMap) {}
 
+    private static final LiquidLocalProfile LIQUID_PROFILE = new LiquidLocalProfile();
+
     public CodingPlan runPlanOnly(String task, String plannerModel, CancellationToken token) throws IOException {
+        if (context.languagePack() instanceof JavaLanguagePack javaPack && LIQUID_PROFILE.matches(plannerModel)) {
+            LiquidCodingPipeline pipeline = new LiquidCodingPipeline(
+                    client, context, javaPack, tools, editTool, buildTestTool, printer);
+            List<PlannedFileStep> steps = pipeline.routeOnly(task, plannerModel, token);
+            List<String> files = new ArrayList<>();
+            List<String> symbols = new ArrayList<>();
+            List<String> planSteps = new ArrayList<>();
+            for (int i = 0; i < steps.size(); i++) {
+                PlannedFileStep s = steps.get(i);
+                if (!files.contains(s.filePath())) {
+                    files.add(s.filePath());
+                }
+                if (!s.anchorSymbol().isBlank() && !symbols.contains(s.anchorSymbol())) {
+                    symbols.add(s.anchorSymbol());
+                }
+                planSteps.add((i + 1) + ". " + s.filePath() + " [" + s.anchorSymbol() + "] — " + s.changeSummary());
+            }
+            return new CodingPlan(task, files, symbols, planSteps, "", "");
+        }
         return runPlanWithFindings(task, plannerModel, token).plan();
     }
 
@@ -182,6 +206,12 @@ public final class DualModelOrchestrator {
             String coderModel,
             boolean sequentialSwap,
             CancellationToken token) throws IOException {
+        if (context.languagePack() instanceof JavaLanguagePack javaPack && LIQUID_PROFILE.matches(coderModel)) {
+            LiquidCodingPipeline pipeline = new LiquidCodingPipeline(
+                    client, context, javaPack, tools, editTool, buildTestTool, printer);
+            return pipeline.execute(task, plannerModel, coderModel, sequentialSwap, token);
+        }
+
         boolean sameModel = plannerModel.equalsIgnoreCase(coderModel);
 
         PlanOutcome outcome = runPlanWithFindings(task, plannerModel, token);

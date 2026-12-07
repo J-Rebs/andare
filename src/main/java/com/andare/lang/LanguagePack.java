@@ -33,6 +33,14 @@ public interface LanguagePack {
         return analyzeProject(root).toCompactSummary(maxChars);
     }
 
+    /**
+     * Builds a BM25-filtered context slice (~300–450 tokens) of the top {@code topK}
+     * classes most relevant to {@code query} so compact local models stay focused.
+     */
+    default String buildBm25RepoSlice(Path root, String query, int topK, int maxChars) throws IOException {
+        return buildDenseRepoMap(root, maxChars);
+    }
+
     List<SourceSymbol> parseFile(Path file, String content);
 
     List<LogIssue> parseLog(String logContent, Path projectRoot);

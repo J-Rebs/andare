@@ -11,10 +11,11 @@ The goal is simple: delegate routine coding, debugging, and codebase exploration
 ## Core Design Principles
 
 1. **100% Local, Zero API Keys Ever:** Talks only to local [Ollama](https://ollama.com/) (auto-started and cleanly stopped on exit) or a local OpenAI-compatible server (`llama-server`, LM Studio). Never accepts or sends API keys.
-2. **3-Stage Local Pipeline (0-Token AST Map → `Liquid` Planner → `Ministral 3B` 8K Coder):**
-   - **Stage 1 — Deterministic Ultra-Dense AST Repo Map (0 LLM tokens, `< 50 ms`):** Uses JDK 21's built-in `JavacTask` + `TreeScanner` ([JavaAstRepoMapper.java](src/main/java/com/andare/lang/java/JavaAstRepoMapper.java)) to strip imports/comments/bodies/getters, extract `implements`/`calls:` dependency edges, and rank architectural hub classes first via `used_by` + PageRank centrality. Cached incrementally by file mtime and persisted to `~/.andare/maps/`.
-   - **Stage 2 — Planner (`liquid` — `LFM2.5-1.2B-Instruct`, ~0.68 GiB):** Runs at `100+ tok/s` on Metal GPU with the AST map already in context to select exact files/methods or ask clarifying questions (`ask_user`).
-   - **Stage 3 — Coder (`ministral` — `Ministral-3-3B-Instruct`, ~2.15 GiB, 8K ctx):** Receives the AST map + grounded target files and applies `[y/N]`-approved edits (`edit_file` / `<<<EDIT`) + `mvn test` verification.
+2. **4-Stage `LFM3-1.7B` Deterministic Pipeline (8 GB Apple Silicon Default, 0s Swap):**
+   - **Stage 1 — Deterministic AST Repo Map + Okapi BM25 Slicing (0 LLM tokens, `< 50 ms`):** Uses JDK 21's built-in `JavacTask` + `TreeScanner` + `SourcePositions` ([JavaAstRepoMapper.java](src/main/java/com/andare/lang/java/JavaAstRepoMapper.java)) to extract class/method signatures, field declarations, and `implements`/`calls:` edges, then slices to the top 9 most relevant classes (`~300–450` tokens) via Okapi BM25 + 1-hop collaborator closure.
+   - **Stage 2 — Grammar-Constrained File & Anchor Routing (`liquid` — `LFM3-1.7B`, `think: false`):** Uses Ollama's JSON Schema `format` sampler (`num_predict=180`) to route 1–3 ordered file edits (dependency/new files first, callers second) or trigger `ask_user` when ambiguous.
+   - **Stage 3 — AST `SourcePositions` Character-Offset Splicing + `< 10 ms` `JavacTask` Gate:** Generates structured JSON edits (`REPLACE_SYMBOL`, `INSERT_MEMBER`, `REPLACE_LINES`, `NEW_FILE`) spliced deterministically by [JavaAstSplicer.java](src/main/java/com/andare/lang/java/JavaAstSplicer.java) — zero verbatim `SEARCH` matching required — auto-heals syntax errors in memory before showing the `[y/N]` unified diff, and propagates newly created signatures across multi-file steps.
+   - **Stage 4 — Build/Test Verification & Enclosing-Symbol Repair:** Runs `[y/N]`-approved `mvn test` / `gradle test`, maps any compiler or test failure back to its exact enclosing AST method, and repairs that method automatically.
 3. **First-Class Java Support Today, Extensible Tomorrow:** Powered by a `LanguagePack` SPI (`com.andare.lang.LanguagePack`) + `ServiceLoader`, with `JavaLanguagePack` built in for Maven, Gradle, Java 21 syntax, stack traces, `javac` diagnostics, and Surefire test failures.
 4. **Human-in-the-Loop Safety:** Every edit previews a colorized unified diff and asks `Allow? [y/N]`, keeps an `/undo` stack, guards against workspace path escapes, and requires `[y/N]` before running builds, tests, or shell commands.
 5. **Helper / Mentor Mode (`/helper`, `/explain`):** Strictly read-only mode (no edit tools attached) that builds a grounded study packet (source lines, imports, callers, matching unit test) and explains code segments to help you code on your own.
@@ -26,9 +27,10 @@ The goal is simple: delegate routine coding, debugging, and codebase exploration
 
 | Preset | Model ID | Approx Size | Best For |
 | :--- | :--- | :--- | :--- |
-| `liquid` (8 GB Mapper & Planner default) | `hf.co/LiquidAI/LFM2.5-1.2B-Instruct-GGUF:Q4_K_M` | ~0.68 GB | 100+ tok/s Repo Mapping, `[PLAN]`, & 0s-swap edits (`/use liquid`) |
-| `liquid-2.6b` | `hf.co/LiquidAI/LFM2-2.6B-GGUF:Q4_K_M` | ~1.46 GB | Larger Liquid model on Metal GPU |
-| `ministral` (8 GB 8K Coder default) | `hf.co/mistralai/Ministral-3-3B-Instruct-2512-GGUF:Q4_K_M` | ~2.15 GB | 8K context Java 21 coding & richer `/helper` walkthroughs |
+| `liquid` (8 GB Default — Planner & Coder) | `hf.co/LiquidAI/LFM3-1.7B-GGUF:Q4_K_M` | ~1.02 GB | 100% Metal GPU (`num_gpu=99`, `num_ctx=4096`), 0s swap, 4-stage grammar-constrained AST splicing |
+| `liquid-1.2b` | `hf.co/LiquidAI/LFM2.5-1.2B-Instruct-GGUF:Q4_K_M` | ~0.68 GB | Ultra-light 1.2B Liquid model on Metal GPU |
+| `liquid-2.6b` | `hf.co/LiquidAI/LFM2-2.6B-GGUF:Q4_K_M` | ~1.46 GB | Larger 2.6B Liquid model on Metal GPU |
+| `ministral` (16 GB Planner / Helper upgrade) | `hf.co/mistralai/Ministral-3-3B-Instruct-2512-GGUF:Q4_K_M` | ~2.15 GB | Richer `/helper` prose walkthroughs (`/use ministral`) |
 | `ministral-reasoning` | `hf.co/mistralai/Ministral-3-3B-Reasoning-2512-GGUF:Q4_K_M` | ~2.00 GB | Optional `[THINK]` reasoning coder on Metal GPU |
 | `codestral-local` | `hf.co/viniciusianni/Mamba-Codestral-7B-v0.1-Q4_K_M-GGUF` | ~3.86 GB | Local Mamba-Codestral 7B via CPU `mmap` (best with heavy apps closed on 8 GB) |
 | `mellum` (16 GB Coder default) | `hf.co/JetBrains/Mellum2.1-12B-A2.5B-Instruct-GGUF:MXFP4_MOE` | ~6.55 GB | JetBrains Mellum 2.1 MoE (2.5B active params) |

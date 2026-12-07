@@ -53,6 +53,15 @@ public final class JavaLanguagePack implements LanguagePack {
     }
 
     @Override
+    public String buildBm25RepoSlice(Path root, String query, int topK, int maxChars) throws IOException {
+        return astRepoMapper.buildBm25Slice(root, query, topK, maxChars);
+    }
+
+    public JavaAstRepoMapper astRepoMapper() {
+        return astRepoMapper;
+    }
+
+    @Override
     public List<SourceSymbol> parseFile(Path file, String content) {
         return sourceParser.parseWithFilePath(file, content);
     }
