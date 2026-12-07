@@ -20,6 +20,7 @@ public final class JavaLanguagePack implements LanguagePack {
     private final JavaProjectAnalyzer projectAnalyzer = new JavaProjectAnalyzer();
     private final JavaSourceParser sourceParser = new JavaSourceParser();
     private final JavaLogAnalyzer logAnalyzer = new JavaLogAnalyzer();
+    private final JavaAstRepoMapper astRepoMapper = new JavaAstRepoMapper();
 
     @Override
     public String id() {
@@ -44,6 +45,11 @@ public final class JavaLanguagePack implements LanguagePack {
     @Override
     public ProjectStructure analyzeProject(Path root) throws IOException {
         return projectAnalyzer.analyze(root);
+    }
+
+    @Override
+    public String buildDenseRepoMap(Path root, int maxChars) throws IOException {
+        return astRepoMapper.buildDenseMap(root, maxChars);
     }
 
     @Override

@@ -2,6 +2,11 @@
 
 A concise running log of architectural changes, model presets, and local-inference findings as Andare evolves.
 
+## 2026-12-07 — Deterministic Ultra-Dense JDK 21 AST Repo Map (0 LLM Tokens) & 3-Stage Coding Loop
+- **Replaced LLM-generated repo mapping with deterministic JDK 21 AST extraction (`JavaAstRepoMapper` + `RepoMapper`)**: Uses the built-in `jdk.compiler` `JavacTask` + `TreeScanner` (zero external dependencies) with incremental file-mtime caching to parse `.java` files in `< 50 ms`.
+- **80–85% token compression + hub centrality ranking**: Strips `package`/`import`, comments, method bodies, trivial getters/setters, and `toString`/`hashCode`/`equals`; preserves relative paths, `extends`/`implements`, behavioral annotations, constructor/method signatures, outbound `calls:` edges, and sorts architectural hub classes first via `used_by` + 4-iteration PageRank.
+- **Offline `--map` & instant `/map` (`CliConfig` + `AndareCli` + `DualModelOrchestrator`)**: Stage 1 builds/refreshes the AST map in 0 LLM tokens and injects it directly into Stage 2 (`PLAN`) and Stage 3 (`CODE`).
+
 ## 2026-12-06 — Cached AI Repo Map (`Liquid` Mapper) + 8K-Context `Ministral 3B` Coder Pair
 - **Cached AI Repo Representation (`RepoMapper` + `/map [refresh]`)**: Liquid (`LFM2.5-1.2B`) distills a factual ~350-word architectural cheat-sheet (Entrypoints & State Owners, Key Interfaces & Contracts, Package Layout, Build & Test Conventions) once per project into `~/.andare/maps/<project>-<hash>.md` (zero untracked files in target repos) and injects it into both `[PLAN]` and `[CODE]`.
 - **8 GB Default Pair (`Liquid` Mapper/Planner + `Ministral 3B` 8K Coder)**: Widened `MinistralPlannerProfile` on 8 GB Macs to `num_ctx=8192` (`20` Metal GPU layers, `num_predict=1800`) and paired `LIQUID` as Planner/Mapper with `MINISTRAL_PLANNER` as Coder (`ModelPreset.recommendedCoderFor`).

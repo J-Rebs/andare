@@ -25,6 +25,14 @@ public interface LanguagePack {
 
     ProjectStructure analyzeProject(Path root) throws IOException;
 
+    /**
+     * Builds a deterministic, token-dense structural repo map (0 LLM tokens)
+     * ranked by architectural centrality for local LLM prompts.
+     */
+    default String buildDenseRepoMap(Path root, int maxChars) throws IOException {
+        return analyzeProject(root).toCompactSummary(maxChars);
+    }
+
     List<SourceSymbol> parseFile(Path file, String content);
 
     List<LogIssue> parseLog(String logContent, Path projectRoot);

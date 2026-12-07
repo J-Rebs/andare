@@ -1,12 +1,6 @@
 package com.andare.agent;
 
-import com.andare.lang.ProjectStructure;
-import com.andare.lang.SourceSymbol;
-import com.andare.model.CancellationToken;
-import com.andare.model.ChatMessage;
-import com.andare.model.ChatTurnResult;
-import com.andare.model.ModelClient;
-import com.andare.tools.ReadFileTool;
+import com.andare.lang.LanguagePack;
 import com.andare.tools.WorkspaceGuard;
 import com.andare.ui.TerminalPrinter;
 
@@ -16,24 +10,20 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
-import java.util.ArrayList;
-import java.util.LinkedHashSet;
-import java.util.List;
-import java.util.Map;
 import java.util.Optional;
-import java.util.Set;
 
 /**
- * Builds and caches an abbreviated AI architectural map of a repository under
- * {@code ~/.andare/maps/} (keeping target repositories clean of untracked files).
+ * Stage 1 of Andare's 3-stage coding pipeline: deterministic, zero-LLM-token
+ * ultra-dense AST repo map builder and disk cache under {@code ~/.andare/maps/}.
  *
- * <p>Designed so a fast local model like Liquid ({@code LFM2.5-1.2B}) can distill
- * the project's entrypoints, key interfaces, state owners, and package layout once,
- * giving the Coder model ({@code Ministral 3B}) accurate architectural grounding.
+ * <p>Delegates AST parsing and centrality ranking to {@link LanguagePack#buildDenseRepoMap}
+ * (JDK 21 {@code JavacTask} + {@code TreeScanner} for Java, with incremental mtime caching),
+ * persisting the latest map to {@code ~/.andare/maps/} without touching target git repos.
  */
 public final class RepoMapper {
 
-    private static final int MAX_MAP_CHARS = 2400;
+    /** ~1,000–1,200 tokens (~4 chars/token) so the whole repo map fits cleanly inside a 4K–8K KV cache. */
+    public static final int DEFAULT_MAX_CHARS = 4400;
 
     private final Path mapsDir;
 
@@ -65,100 +55,34 @@ public final class RepoMapper {
         }
     }
 
-    public String getOrBuild(
+    /**
+     * Builds (incrementally via mtime cache inside {@link LanguagePack}) the deterministic
+     * ultra-dense AST repo map in 0 LLM tokens and persists it under {@code ~/.andare/maps/}.
+     */
+    public String buildAndCache(
             WorkspaceGuard guard,
-            ProjectStructure structure,
-            ModelClient client,
-            String mapperModel,
+            LanguagePack languagePack,
             TerminalPrinter printer,
-            boolean forceRefresh,
-            CancellationToken token) throws IOException {
-        if (!forceRefresh) {
-            Optional<String> cached = loadCached(guard.root());
-            if (cached.isPresent()) {
-                return cached.get();
-            }
-        }
-
-        printer.phaseBanner("MAP", mapperModel);
-        String rawSeed = buildSeedPacket(guard, structure);
-        List<ChatMessage> messages = List.of(
-                ChatMessage.of(ChatMessage.Role.SYSTEM, """
-                        You are building a concise, factual architectural cheat-sheet of a Java project
-                        for a coding assistant. Be strictly grounded in the provided structure and files.
-                        Output <= 350 words using these exact 4 headings:
-                        ## Entrypoints & State Owners
-                        (Which classes own main/CLI loop, session memory, registries, config)
-                        ## Key Interfaces & Contracts
-                        (Exact interface/base class names and required methods to implement)
-                        ## Package Layout (Where Files Go)
-                        (Exact src/main/java/... and src/test/java/... directories and their roles)
-                        ## Build & Test Conventions
-                        """),
-                ChatMessage.of(ChatMessage.Role.USER, rawSeed));
-
-        ChatTurnResult result = client.withReplyBudget(900)
-                .chatWithTools(mapperModel, messages, List.of(), piece -> {}, token);
-        String mapText = result.content().trim();
-        if (mapText.isEmpty()) {
-            mapText = structure.toCompactSummary(MAX_MAP_CHARS);
-        } else if (mapText.length() > MAX_MAP_CHARS) {
-            mapText = mapText.substring(0, MAX_MAP_CHARS) + "\n...(truncated)";
-        }
+            int maxChars) throws IOException {
+        long startNs = System.nanoTime();
+        String denseMap = languagePack.buildDenseRepoMap(guard.root(), maxChars);
+        long elapsedMs = Math.max(1L, (System.nanoTime() - startNs) / 1_000_000L);
 
         Files.createDirectories(mapsDir);
-        Files.writeString(mapFileFor(guard.root()), mapText + "\n", StandardCharsets.UTF_8);
-        printer.info("Saved repo map to " + mapFileFor(guard.root()));
-        return mapText;
+        Files.writeString(mapFileFor(guard.root()), denseMap + "\n", StandardCharsets.UTF_8);
+
+        if (printer != null) {
+            int estTokens = Math.max(1, denseMap.length() / 4);
+            printer.info("AST repo map ready in " + elapsedMs + " ms (~" + estTokens + " tok, 0 LLM tokens).");
+        }
+        return denseMap;
     }
 
-    private static String buildSeedPacket(WorkspaceGuard guard, ProjectStructure structure) {
-        StringBuilder sb = new StringBuilder();
-        sb.append(structure.toCompactSummary(2200)).append("\n\n");
-
-        // Sample headers (lines 1-50) of entrypoints + key interfaces/registries so the map is factual.
-        Set<Path> keyFiles = new LinkedHashSet<>();
-        for (List<SourceSymbol> syms : structure.typesByPackage().values()) {
-            for (SourceSymbol sym : syms) {
-                if (sym.file() == null || !sym.parentType().isEmpty()) {
-                    continue;
-                }
-                String rel = guard.relativize(sym.file()).replace('\\', '/');
-                if (rel.contains("/test/") || rel.startsWith("src/test/")) {
-                    continue;
-                }
-                if ("interface".equals(sym.kind())
-                        || structure.entrypoints().contains(sym.qualifiedName())
-                        || sym.name().endsWith("Registry")
-                        || sym.name().endsWith("Cli")
-                        || sym.name().endsWith("Manager")) {
-                    keyFiles.add(sym.file());
-                }
-                if (keyFiles.size() >= 6) {
-                    break;
-                }
-            }
-            if (keyFiles.size() >= 6) {
-                break;
-            }
-        }
-
-        ReadFileTool rf = new ReadFileTool(guard);
-        for (Path file : keyFiles) {
-            if (sb.length() > 5500) {
-                break;
-            }
-            try {
-                String slice = rf.execute(Map.of(
-                        "path", guard.relativize(file),
-                        "start_line", "1",
-                        "end_line", "50"));
-                sb.append(slice).append("\n---\n");
-            } catch (IOException ignored) {
-                // Skip unreadable files.
-            }
-        }
-        return sb.toString();
+    public String buildAndCache(
+            WorkspaceGuard guard,
+            LanguagePack languagePack,
+            TerminalPrinter printer) throws IOException {
+        return buildAndCache(guard, languagePack, printer, DEFAULT_MAX_CHARS);
     }
 
     private static String shortHash(String input) {

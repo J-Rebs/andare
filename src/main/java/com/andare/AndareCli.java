@@ -119,10 +119,16 @@ public final class AndareCli {
         registry.register(buildTestTool);
         registry.register(runCommandTool);
 
-        // 1. Offline structure inspection (--structure)
+        // 1. Offline structure or AST map inspection (--structure / --map, 0 LLM tokens)
+        RepoMapper repoMapper = new RepoMapper();
         if (config.structureOnly()) {
             ProjectStructure structure = context.structure();
             printer.println(structure.toCompactSummary(12000));
+            return 0;
+        }
+        if (config.mapOnly()) {
+            String map = repoMapper.buildAndCache(guard, languagePack, printer, 6000);
+            printer.println(map);
             return 0;
         }
 
@@ -137,7 +143,6 @@ public final class AndareCli {
         }
 
         // 3. Model-backed paths: ensure local server & models are ready
-        RepoMapper repoMapper = new RepoMapper();
         DualModelOrchestrator orchestrator = new DualModelOrchestrator(
                 client, context, registry, editTool, buildTestTool, printer, repoMapper);
         CodeExplainer explainer = new CodeExplainer(client, context, registry, printer);
@@ -226,16 +231,8 @@ public final class AndareCli {
                     case "/helper" -> handleHelperToggle(arg);
                     case "/structure" -> printer.println(structureTool.execute(Map.of()));
                     case "/map" -> {
-                        if (!runtimeChecked) {
-                            if (!ensureRuntimeAndModel(plannerModel)) {
-                                break;
-                            }
-                            runtimeChecked = true;
-                        }
-                        boolean force = "refresh".equalsIgnoreCase(arg) || "--refresh".equalsIgnoreCase(arg);
-                        String map = repoMapper.getOrBuild(
-                                context.guard(), context.structure(), client, plannerModel,
-                                printer, force, CancellationToken.none());
+                        String map = repoMapper.buildAndCache(
+                                context.guard(), context.languagePack(), printer, 6000);
                         printer.println(map);
                     }
                     case "/symbol" -> {
@@ -477,7 +474,7 @@ public final class AndareCli {
         printer.println("""
                 Commands:
                   /structure                  Show project build system, packages, classes & test pairings
-                  /map [refresh]              Show or rebuild cached AI repo architecture map (~/.andare/maps)
+                  /map                        Show deterministic ultra-dense AST repo map (0 LLM tokens, < 50 ms)
                   /symbol <Class[#method]>    Inspect and pin a class or method with line numbers
                   /file <path> [start-end]    Inspect and pin a file slice
                   /log <path> [ERROR|WARN]    Analyze a log/stack trace and pin resolved source frames

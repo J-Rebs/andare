@@ -28,6 +28,7 @@ public record CliConfig(
         String explainTarget,
         String logPath,
         boolean structureOnly,
+        boolean mapOnly,
         boolean showHelp,
         boolean showVersion,
         ModelInferenceOptions inferenceOverrides) {
@@ -61,6 +62,7 @@ public record CliConfig(
         String explainTarget = "";
         String logPath = "";
         boolean structureOnly = false;
+        boolean mapOnly = false;
         boolean showHelp = false;
         boolean showVersion = false;
 
@@ -76,6 +78,7 @@ public record CliConfig(
                 case "-h", "--help" -> showHelp = true;
                 case "-v", "--version" -> showVersion = true;
                 case "--structure" -> structureOnly = true;
+                case "--map" -> mapOnly = true;
                 case "--helper" -> mode = AgentMode.HELPER;
                 case "--no-autostart" -> autoStart = false;
                 case "--no-color" -> color = false;
@@ -154,6 +157,7 @@ public record CliConfig(
                 explainTarget,
                 logPath,
                 structureOnly,
+                mapOnly,
                 showHelp,
                 showVersion,
                 overrides);
@@ -175,6 +179,7 @@ public record CliConfig(
                   --explain <target>           Explain Class, Class#method, or file[:lines] in Helper mode
                   --log <path>                 Analyze a log file (standalone or pinned for --task)
                   --structure                  Print project structure offline and exit
+                  --map                        Print ultra-dense AST repo map offline (0 LLM tokens) and exit
 
                 LOCAL MODELS (100%% LOCAL, ZERO API KEYS):
                   --planner-model <name>       Planner & helper model (default: liquid on 8 GB, ministral on 16 GB+)

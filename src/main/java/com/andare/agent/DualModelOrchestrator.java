@@ -86,11 +86,10 @@ public final class DualModelOrchestrator {
 
     private PlanOutcome runPlanWithFindings(String task, String plannerModel, CancellationToken token)
             throws IOException {
-        ProjectStructure structure = context.structure();
-        String repoMap = repoMapper.getOrBuild(
-                context.guard(), structure, client, plannerModel, printer, false, token);
+        // Stage 1: Deterministic ultra-dense AST Repo Map (0 LLM tokens, incremental mtime cache)
+        String repoMap = repoMapper.buildAndCache(context.guard(), context.languagePack(), printer);
         printer.phaseBanner("PLAN", plannerModel);
-        String systemPrompt = buildPlannerSystemPrompt(structure, repoMap);
+        String systemPrompt = buildPlannerSystemPrompt(repoMap);
 
         List<ChatMessage> messages = new ArrayList<>();
         messages.add(ChatMessage.of(ChatMessage.Role.SYSTEM, systemPrompt));
@@ -548,16 +547,13 @@ public final class DualModelOrchestrator {
         return lower.contains("reasoning") || lower.contains("thinking");
     }
 
-    private static String buildPlannerSystemPrompt(ProjectStructure structure, String repoMap) {
-        String mapSection = (repoMap != null && !repoMap.isBlank())
-                ? "Repo Architecture Map:\n" + repoMap + "\n\n"
-                : "";
+    private static String buildPlannerSystemPrompt(String repoMap) {
         return """
-                You are Andare's local Java Planner. The project structure is ALREADY shown below —
-                do NOT look up the whole project again. Use at most 2-4 targeted list_files, read_symbol,
-                read_file, or search_code calls to locate the exact class/method lines (or where new files
-                belong). If the user's request is ambiguous or could apply to multiple places, call ask_user
-                with a brief clarifying question instead of guessing. Then output a concise plan:
+                You are Andare's local Java Planner (Stage 2 of 3).
+                The deterministic AST Repo Map below ALREADY shows every hub class, interface,
+                method signature, and `calls:` edge in the repo — do NOT waste calls rediscovering
+                the project. Use at most 1-3 targeted read_symbol/read_file calls (or ask_user if
+                ambiguous) to inspect the exact lines to change, then output a concise plan:
                 Files: <comma-separated relative file paths such as src/main/java/...>
                 Symbols: <comma-separated Class#method names>
                 Steps:
@@ -565,7 +561,8 @@ public final class DualModelOrchestrator {
                 2. <concrete change>
                 Verify: <specific test class or leave blank for full suite>
 
-                """ + mapSection + "Current project summary:\n" + structure.toCompactSummary(1400);
+                Ultra-Dense AST Repo Map (ranked by hub centrality):
+                """ + (repoMap == null ? "" : repoMap);
     }
 
     private static String buildCoderSystemPrompt(boolean reasoningCoder) {

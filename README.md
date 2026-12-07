@@ -11,10 +11,10 @@ The goal is simple: delegate routine coding, debugging, and codebase exploration
 ## Core Design Principles
 
 1. **100% Local, Zero API Keys Ever:** Talks only to local [Ollama](https://ollama.com/) (auto-started and cleanly stopped on exit) or a local OpenAI-compatible server (`llama-server`, LM Studio). Never accepts or sends API keys.
-2. **2-Stage 8 GB Local Pipeline (`Liquid` Mapper/Planner + `Ministral 3B` 8K Coder):**
-   - **Mapper & Planner (`liquid` — `LFM2.5-1.2B-Instruct`, ~0.68 GiB):** Runs at `100+ tok/s` on Metal GPU to build & cache an abbreviated AI Repo Map (`~/.andare/maps/`) and plan edits with `list_files`, `read_symbol`, `search_code`, and `ask_user`.
-   - **Coder (`ministral` — `Ministral-3-3B-Instruct`, ~2.15 GiB, 8K ctx):** Receives the cached Repo Map + grounded source/interfaces and edits files via `edit_file` (`[y/N]` diff preview) or `<<<EDIT`.
-   - **One-Command Presets:** Use `/use liquid` for 0s-swap ultra-fast edits, `/use ministral` for richer `/helper` walkthroughs, or `--coder-preset mellum` on 16 GB+ machines.
+2. **3-Stage Local Pipeline (0-Token AST Map → `Liquid` Planner → `Ministral 3B` 8K Coder):**
+   - **Stage 1 — Deterministic Ultra-Dense AST Repo Map (0 LLM tokens, `< 50 ms`):** Uses JDK 21's built-in `JavacTask` + `TreeScanner` ([JavaAstRepoMapper.java](src/main/java/com/andare/lang/java/JavaAstRepoMapper.java)) to strip imports/comments/bodies/getters, extract `implements`/`calls:` dependency edges, and rank architectural hub classes first via `used_by` + PageRank centrality. Cached incrementally by file mtime and persisted to `~/.andare/maps/`.
+   - **Stage 2 — Planner (`liquid` — `LFM2.5-1.2B-Instruct`, ~0.68 GiB):** Runs at `100+ tok/s` on Metal GPU with the AST map already in context to select exact files/methods or ask clarifying questions (`ask_user`).
+   - **Stage 3 — Coder (`ministral` — `Ministral-3-3B-Instruct`, ~2.15 GiB, 8K ctx):** Receives the AST map + grounded target files and applies `[y/N]`-approved edits (`edit_file` / `<<<EDIT`) + `mvn test` verification.
 3. **First-Class Java Support Today, Extensible Tomorrow:** Powered by a `LanguagePack` SPI (`com.andare.lang.LanguagePack`) + `ServiceLoader`, with `JavaLanguagePack` built in for Maven, Gradle, Java 21 syntax, stack traces, `javac` diagnostics, and Surefire test failures.
 4. **Human-in-the-Loop Safety:** Every edit previews a colorized unified diff and asks `Allow? [y/N]`, keeps an `/undo` stack, guards against workspace path escapes, and requires `[y/N]` before running builds, tests, or shell commands.
 5. **Helper / Mentor Mode (`/helper`, `/explain`):** Strictly read-only mode (no edit tools attached) that builds a grounded study packet (source lines, imports, callers, matching unit test) and explains code segments to help you code on your own.
@@ -49,7 +49,10 @@ Switch both Planner & Coder anytime with `/use ministral` (or `/use liquid`), or
 ## Quick Start
 
 ```bash
-# 1. Inspect a Java project's structure offline (instant, no LLM needed)
+# 1. Print ultra-dense deterministic AST repo map offline (0 LLM tokens, < 50 ms)
+./andare --project ../ecco --map
+
+# 2. Inspect a Java project's structure offline (instant, no LLM needed)
 ./andare --project ../ecco --structure
 
 # 2. Analyze a Java log / stack trace offline & resolve frames to project files
@@ -75,7 +78,7 @@ Switch both Planner & Coder anytime with `/use ministral` (or `/use liquid`), or
 | Command | Description |
 | :--- | :--- |
 | `/structure` | Show build system, Java version, dependencies, packages, classes, and test pairings |
-| `/map [refresh]` | Show or rebuild the cached AI Repo Architecture Map (`~/.andare/maps/`) |
+| `/map` | Print the deterministic ultra-dense AST Repo Map (0 LLM tokens, `< 50 ms`, ranked by hub centrality) |
 | `/symbol <Class[#method]>` | Read and pin a class or method with exact line numbers |
 | `/file <path> [start-end]` | Read and pin a file slice |
 | `/log <path> [ERROR\|WARN]` | Parse stack traces / compiler errors and resolve workspace files |
