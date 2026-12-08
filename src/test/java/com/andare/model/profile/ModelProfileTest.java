@@ -14,8 +14,8 @@ class ModelProfileTest {
         HardwareProfile sixteenGb = new HardwareProfile(16L * HardwareProfile.BYTES_PER_GIB, 10, true);
         HardwareProfile thirtyTwoGb = new HardwareProfile(32L * HardwareProfile.BYTES_PER_GIB, 12, true);
 
-        assertEquals(ModelPreset.LIQUID, ModelPreset.recommendedPlannerFor(eightGbM2));
-        assertEquals(ModelPreset.LIQUID, ModelPreset.recommendedCoderFor(eightGbM2));
+        assertEquals(ModelPreset.MINISTRAL_PLANNER, ModelPreset.recommendedPlannerFor(eightGbM2));
+        assertEquals(ModelPreset.MINISTRAL_PLANNER, ModelPreset.recommendedCoderFor(eightGbM2));
         assertTrue(ModelPreset.LIQUID.modelId().contains("LFM3-1.7B"));
         assertEquals(ModelPreset.MINISTRAL_PLANNER, ModelPreset.recommendedPlannerFor(sixteenGb));
         assertEquals(ModelPreset.MELLUM, ModelPreset.recommendedCoderFor(sixteenGb));

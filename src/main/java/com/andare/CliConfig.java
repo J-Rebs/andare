@@ -182,7 +182,7 @@ public record CliConfig(
                   --map                        Print ultra-dense AST repo map offline (0 LLM tokens) and exit
 
                 LOCAL MODELS (100%% LOCAL, ZERO API KEYS):
-                  --planner-model <name>       Planner & helper model (default: liquid LFM3-1.7B on 8 GB, ministral on 16 GB+)
+                  --planner-model <name>       Planner & helper model (default: ministral)
                   --coder-preset <preset>      liquid | liquid-fast | liquid-big | liquid-8b | qwen | qwen-7b | ministral | codestral-local | mellum | codestral-22b
                   --coder-model <name>         Custom local Ollama/GGUF coder model ID
                   --single-model <name>        Use one local model for both planning and coding

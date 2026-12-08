@@ -27,13 +27,13 @@ The goal is simple: delegate routine coding, debugging, and codebase exploration
 
 | Preset | Model ID | Approx Size | Best For |
 | :--- | :--- | :--- | :--- |
-| `liquid` / `liquid-fast` (8 GB Default) | `hf.co/LiquidAI/LFM3-1.7B-GGUF:Q4_K_M` | ~1.02 GB | 100% Metal GPU (`num_gpu=99`, `num_ctx=4096`), 0s swap, fastest narrow edits |
-| `liquid-big` (`liquid-2.6b`) | `hf.co/LiquidAI/LFM2-2.6B-GGUF:Q4_K_M` | ~1.46 GB | Bigger Metal-resident Liquid model on 8 GB Macs (`/use liquid-big`) |
+| `ministral` (8 GB Default — Planner & Coder) | `hf.co/mistralai/Ministral-3-3B-Instruct-2512-GGUF:Q4_K_M` | ~2.15 GB | Reliable Java 21 routing, AST splicing, & `/helper` walkthroughs (0s swap) |
+| `liquid` / `liquid-fast` | `hf.co/LiquidAI/LFM3-1.7B-GGUF:Q4_K_M` | ~1.02 GB | 100% Metal GPU (`num_gpu=99`, `num_ctx=4096`), fastest narrow edits (`/use liquid-fast`) |
+| `liquid-big` (`liquid-2.6b`) | `hf.co/LiquidAI/LFM2-2.6B-GGUF:Q4_K_M` | ~1.46 GB | Bigger Metal-resident Liquid model (`/use liquid-big`) |
 | `liquid-8b` | `hf.co/LiquidAI/LFM2.5-8B-A1B-GGUF:Q4_K_M` | ~4.81 GB | Liquid 8B-A1B MoE (1B active params; best on 16 GB+, CPU mmap on 8 GB) |
 | `liquid-1.2b` | `hf.co/LiquidAI/LFM2.5-1.2B-Instruct-GGUF:Q4_K_M` | ~0.68 GB | Ultra-light 1.2B Liquid model on Metal GPU |
 | `qwen` | `qwen2.5-coder:3b` | ~1.93 GB | Purpose-built Qwen2.5-Coder 3B on Metal GPU for 8 GB Macs (`/use qwen`) |
 | `qwen-7b` | `qwen2.5-coder:7b` | ~4.68 GB | Strong Qwen2.5-Coder 7B for 16 GB+ (CPU mmap on 8 GB) |
-| `ministral` (16 GB Planner / Helper upgrade) | `hf.co/mistralai/Ministral-3-3B-Instruct-2512-GGUF:Q4_K_M` | ~2.15 GB | Deeper Java 21 reasoning & richer `/helper` walkthroughs (`/use ministral`) |
 | `ministral-reasoning` | `hf.co/mistralai/Ministral-3-3B-Reasoning-2512-GGUF:Q4_K_M` | ~2.00 GB | Optional `[THINK]` reasoning coder on Metal GPU |
 | `codestral-local` | `hf.co/viniciusianni/Mamba-Codestral-7B-v0.1-Q4_K_M-GGUF` | ~3.86 GB | Local Mamba-Codestral 7B via CPU `mmap` (best with heavy apps closed on 8 GB) |
 | `mellum` (16 GB Coder default) | `hf.co/JetBrains/Mellum2.1-12B-A2.5B-Instruct-GGUF:MXFP4_MOE` | ~6.55 GB | JetBrains Mellum 2.1 MoE (2.5B active params) |

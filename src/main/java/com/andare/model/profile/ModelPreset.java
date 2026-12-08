@@ -109,27 +109,24 @@ public enum ModelPreset {
     }
 
     public static ModelPreset recommendedPlanner() {
-        return LIQUID;
+        return MINISTRAL_PLANNER;
     }
 
     public static ModelPreset recommendedPlannerFor(HardwareProfile hardware) {
-        if (hardware.isConstrainedMemory()) {
-            return LIQUID;
-        }
         return MINISTRAL_PLANNER;
     }
 
     /**
-     * Picks the fastest safe default local coding model for the host's RAM:
+     * Picks the most reliable default local coding model for the host's RAM:
      * <ul>
-     *   <li>&lt;= 10 GiB (e.g., 8 GB Mac): {@link #LIQUID} (LFM3-1.7B, ~1.02 GiB on Metal GPU, 0s swap)</li>
+     *   <li>&lt;= 10 GiB (e.g., 8 GB Mac): {@link #MINISTRAL_PLANNER} (Ministral 3B Instruct, ~2.15 GiB, 0s swap)</li>
      *   <li>11–22 GiB (e.g., 16 GB Mac): {@link #MELLUM} (~6.55 GiB)</li>
      *   <li>24 GiB+: {@link #CODESTRAL_22B} (~13.3 GiB)</li>
      * </ul>
      */
     public static ModelPreset recommendedCoderFor(HardwareProfile hardware) {
         if (hardware.isConstrainedMemory()) {
-            return LIQUID;
+            return MINISTRAL_PLANNER;
         }
         if (hardware.isModerateMemory()) {
             return MELLUM;
