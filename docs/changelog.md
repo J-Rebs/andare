@@ -8,6 +8,7 @@ A concise running log of architectural changes, model presets, and local-inferen
   - Added deterministic AST duplicate-type & duplicate-signature checks plus an in-memory JDK 21 `javac` type-check gate against `target/classes` before `[y/N]` approval, aborting invalid splices instead of writing broken code.
   - Restricted Stage 4 compiler repairs strictly to files modified in Stage 3 so downstream test failures never mutate unrelated test files.
 - **Per-run diagnostic traces (`~/.andare/traces/<project>-<timestamp>.md`)**: Logs Stage 1 BM25 slice, Stage 2 routing JSON, Stage 3 splice JSON + AST/javac gate diagnostics, and Stage 4 verification output outside the target repo.
+- **Fixed empty BM25 slice on large hub classes (`JavaAstRepoMapper.formatCompactSlice`)**: Capped per-file AST blocks (`600` chars on a clean line boundary, `2600` total slice budget) so a 60-method class like `ChatCli.java` never trips the total budget on file #1 and empties the slice.
 - **New presets & unified 4-stage pipeline (`ModelPreset` + `QwenCoderProfile` + `DualModelOrchestrator`)**: Added `liquid-fast` (alias for `LFM3-1.7B`), `liquid-big` (`LFM2-2.6B`), `liquid-8b` (`LFM2.5-8B-A1B`), `qwen` (`qwen2.5-coder:3b`), and `qwen-7b` (`qwen2.5-coder:7b`), and enabled the 4-stage AST-splicing pipeline for Liquid, Qwen, and Ministral so models can be compared apples-to-apples via `/use <preset>`.
 
 ## 2026-12-07 — 4-Stage `LFM3-1.7B` Deterministic AST-Splicing Pipeline (8 GB M2 Default)

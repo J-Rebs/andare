@@ -63,7 +63,8 @@ import java.util.Set;
 public final class LiquidCodingPipeline {
 
     public static final int BM25_TOP_K = 9;
-    public static final int BM25_MAX_CHARS = 1800;
+    public static final int BM25_MAX_CHARS = 2600;
+    public static final int BM25_MAX_CHARS_PER_FILE = 600;
     public static final int ROUTING_MAX_TOKENS = 180;
     public static final int EDIT_METHOD_MAX_TOKENS = 512;
     public static final int NEW_FILE_MAX_TOKENS = 768;
@@ -636,15 +637,7 @@ public final class LiquidCodingPipeline {
     }
 
     private static String formatSlice(List<RankedFile> files, int maxChars) {
-        StringBuilder sb = new StringBuilder();
-        for (RankedFile rf : files) {
-            String block = JavaAstRepoMapper.formatFileBlock(rf);
-            if (maxChars > 0 && sb.length() + block.length() > maxChars) {
-                break;
-            }
-            sb.append(block);
-        }
-        return sb.toString().trim();
+        return JavaAstRepoMapper.formatCompactSlice(files, maxChars, BM25_MAX_CHARS_PER_FILE);
     }
 
     private record RoutingDecision(String clarifyingQuestion, List<PlannedFileStep> orderedFiles) {}

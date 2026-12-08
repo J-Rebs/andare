@@ -302,4 +302,29 @@ class LiquidCodingPipelineTest {
         assertTrue(prompts.get(2).contains("cannot find symbol"), prompts.get(2));
         assertTrue(result.contains("PASSED (exit 0)"));
     }
+
+    @Test
+    void bm25SliceNeverEmptiesWhenTopRankedClassExceedsTotalBudget(@TempDir Path root) throws IOException {
+        Path mainDir = root.resolve("src/main/java/com/ecco");
+        Files.createDirectories(mainDir);
+        StringBuilder hugeCli = new StringBuilder("package com.ecco;\npublic class ChatCli {\n");
+        for (int i = 0; i < 65; i++) {
+            hugeCli.append("    public String handleSessionCommand").append(i)
+                    .append("(String inputArg, int count) { return inputArg; }\n");
+        }
+        hugeCli.append("}\n");
+        Files.writeString(mainDir.resolve("ChatCli.java"), hugeCli.toString());
+        Files.writeString(mainDir.resolve("SessionMemory.java"), """
+                package com.ecco;
+                public class SessionMemory {
+                    public void clear() {}
+                }
+                """);
+
+        JavaLanguagePack pack = new JavaLanguagePack();
+        String slice = pack.buildBm25RepoSlice(root, "clear session context in ChatCli", 9, 1800);
+        assertFalse(slice.isBlank(), "BM25 slice must never be empty when #1 hit is a huge class");
+        assertTrue(slice.contains("ChatCli.java"), slice);
+        assertTrue(slice.contains("SessionMemory.java"), slice);
+    }
 }

@@ -187,15 +187,43 @@ public final class JavaAstRepoMapper {
         if (selected.isEmpty()) {
             return "No Java source files found under " + projectRoot;
         }
+        return formatCompactSlice(selected, maxChars, 600);
+    }
+
+    /**
+     * Formats a BM25-ranked list of files within {@code maxChars}, capping any single
+     * huge class (like a 60-method CLI hub) at {@code maxPerFileChars} on a clean line
+     * boundary so one large class can never starve or empty the entire slice.
+     */
+    public static String formatCompactSlice(List<RankedFile> files, int maxChars, int maxPerFileChars) {
         StringBuilder sb = new StringBuilder();
-        for (RankedFile rf : selected) {
+        int perFileCap = Math.max(250, maxPerFileChars);
+        for (RankedFile rf : files) {
             String block = formatFileBlock(rf);
+            if (block.length() > perFileCap) {
+                block = truncateBlockOnLineBoundary(block, perFileCap);
+            }
             if (maxChars > 0 && sb.length() + block.length() > maxChars) {
+                int remaining = maxChars - sb.length();
+                if (remaining >= 220) {
+                    sb.append(truncateBlockOnLineBoundary(block, remaining));
+                }
                 break;
             }
             sb.append(block);
         }
         return sb.toString().trim();
+    }
+
+    private static String truncateBlockOnLineBoundary(String block, int limit) {
+        if (block.length() <= limit) {
+            return block;
+        }
+        int cut = block.lastIndexOf('\n', Math.max(0, limit - 28));
+        if (cut <= 0) {
+            cut = Math.max(1, limit - 28);
+        }
+        return block.substring(0, cut) + "\n    ... (more members)\n";
     }
 
     public List<RankedFile> selectTopRelevantFiles(Path projectRoot, String query, int topK) throws IOException {
