@@ -63,11 +63,11 @@ import java.util.Set;
 public final class LiquidCodingPipeline {
 
     public static final int BM25_TOP_K = 9;
-    public static final int BM25_MAX_CHARS = 2600;
+    public static final int BM25_MAX_CHARS = 3200;
     public static final int BM25_MAX_CHARS_PER_FILE = 600;
-    public static final int ROUTING_MAX_TOKENS = 180;
-    public static final int EDIT_METHOD_MAX_TOKENS = 512;
-    public static final int NEW_FILE_MAX_TOKENS = 768;
+    public static final int ROUTING_MAX_TOKENS = 260;
+    public static final int EDIT_METHOD_MAX_TOKENS = 768;
+    public static final int NEW_FILE_MAX_TOKENS = 896;
     private static final int MAX_BUILD_REPAIR_ROUNDS = 2;
     private static final DateTimeFormatter TRACE_TS = DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss");
 
@@ -649,17 +649,21 @@ public final class LiquidCodingPipeline {
         }
         String question = getString(obj, "clarifyingQuestion");
         List<PlannedFileStep> steps = new ArrayList<>();
+        Set<String> seenKeys = new LinkedHashSet<>();
         if (obj.has("orderedFiles") && obj.get("orderedFiles").isJsonArray()) {
             for (JsonElement el : obj.getAsJsonArray("orderedFiles")) {
                 if (!el.isJsonObject()) {
                     continue;
                 }
                 JsonObject item = el.getAsJsonObject();
-                String path = getString(item, "filePath");
-                String anchor = getString(item, "anchorSymbol");
-                String summary = getString(item, "changeSummary");
-                if (!path.isBlank()) {
-                    steps.add(new PlannedFileStep(path.trim(), anchor.trim(), summary.trim()));
+                String path = getString(item, "filePath").trim();
+                String anchor = getString(item, "anchorSymbol").trim();
+                String summary = getString(item, "changeSummary").trim();
+                if (!path.isBlank() && seenKeys.add(path + "#" + anchor)) {
+                    steps.add(new PlannedFileStep(path, anchor, summary));
+                    if (steps.size() >= 3) {
+                        break;
+                    }
                 }
             }
         }
@@ -736,6 +740,7 @@ public final class LiquidCodingPipeline {
 
         JsonObject arraySchema = new JsonObject();
         arraySchema.addProperty("type", "array");
+        arraySchema.addProperty("maxItems", 3);
         arraySchema.add("items", itemSchema);
 
         JsonObject rootProps = new JsonObject();

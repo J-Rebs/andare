@@ -191,14 +191,16 @@ public final class JavaAstRepoMapper {
     }
 
     /**
-     * Formats a BM25-ranked list of files within {@code maxChars}, capping any single
-     * huge class (like a 60-method CLI hub) at {@code maxPerFileChars} on a clean line
-     * boundary so one large class can never starve or empty the entire slice.
+     * Formats a BM25-ranked list of files within {@code maxChars}, giving the #1 ranked
+     * file extra room ({@code 2x maxPerFileChars}) so hub classes like {@code ChatCli}
+     * keep their key method signatures visible instead of truncating at constructors.
      */
     public static String formatCompactSlice(List<RankedFile> files, int maxChars, int maxPerFileChars) {
         StringBuilder sb = new StringBuilder();
-        int perFileCap = Math.max(250, maxPerFileChars);
-        for (RankedFile rf : files) {
+        int basePerFileCap = Math.max(250, maxPerFileChars);
+        for (int i = 0; i < files.size(); i++) {
+            RankedFile rf = files.get(i);
+            int perFileCap = (i == 0) ? Math.max(basePerFileCap, basePerFileCap * 2) : basePerFileCap;
             String block = formatFileBlock(rf);
             if (block.length() > perFileCap) {
                 block = truncateBlockOnLineBoundary(block, perFileCap);
