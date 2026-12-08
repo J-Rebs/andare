@@ -61,5 +61,29 @@ class ModelProfileTest {
                 .inferenceOptions(ModelPreset.MELLUM.modelId(), eightGbM2);
         assertEquals(0, mellum.numGpu());
         assertFalse(ModelPreset.MELLUM.memoryAdvisory(eightGbM2).isEmpty());
+
+        assertEquals(ModelPreset.LIQUID, ModelPreset.fromId("liquid-fast").orElseThrow());
+        assertEquals(ModelPreset.LIQUID_BIG, ModelPreset.fromId("liquid-big").orElseThrow());
+        assertEquals(ModelPreset.QWEN, ModelPreset.fromId("qwen").orElseThrow());
+
+        ModelInferenceOptions liquidBig = registry.resolve(ModelPreset.LIQUID_BIG.modelId())
+                .inferenceOptions(ModelPreset.LIQUID_BIG.modelId(), eightGbM2);
+        assertEquals(99, liquidBig.numGpu());
+
+        ModelInferenceOptions liquid8b = registry.resolve(ModelPreset.LIQUID_8B.modelId())
+                .inferenceOptions(ModelPreset.LIQUID_8B.modelId(), eightGbM2);
+        assertEquals(0, liquid8b.numGpu());
+        assertFalse(ModelPreset.LIQUID_8B.memoryAdvisory(eightGbM2).isEmpty());
+
+        ModelInferenceOptions qwen3b = registry.resolve(ModelPreset.QWEN.modelId())
+                .inferenceOptions(ModelPreset.QWEN.modelId(), eightGbM2);
+        assertEquals(24, qwen3b.numGpu());
+        assertEquals(4096, qwen3b.numCtx());
+        assertTrue(ModelPreset.QWEN.memoryAdvisory(eightGbM2).isEmpty());
+
+        ModelInferenceOptions qwen7b = registry.resolve(ModelPreset.QWEN_7B.modelId())
+                .inferenceOptions(ModelPreset.QWEN_7B.modelId(), eightGbM2);
+        assertEquals(0, qwen7b.numGpu());
+        assertFalse(ModelPreset.QWEN_7B.memoryAdvisory(eightGbM2).isEmpty());
     }
 }

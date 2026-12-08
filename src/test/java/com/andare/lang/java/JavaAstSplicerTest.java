@@ -137,4 +137,46 @@ class JavaAstSplicerTest {
         assertFalse(brokenRes.isSyntaxValid());
         assertFalse(brokenRes.syntaxErrors().isEmpty());
     }
+
+    @Test
+    void rejectsClassNameReplaceSymbolAndNestedDuplicateRecordDeclarations(@TempDir Path root) throws IOException {
+        Path file = root.resolve("src/main/java/com/acme/ChatMessage.java");
+        Files.createDirectories(file.getParent());
+        String existing = """
+                package com.acme;
+
+                public record ChatMessage(String role, String content) {
+                    public ChatMessage {
+                        if (role == null) throw new IllegalArgumentException();
+                    }
+                }
+                """;
+        Files.writeString(file, existing);
+
+        // 1. REPLACE_SYMBOL with class name must be rejected rather than appending duplicates
+        SpliceRequest badReplace = new SpliceRequest(
+                Operation.REPLACE_SYMBOL,
+                "ChatMessage",
+                0,
+                0,
+                List.of(),
+                "public void clear() {}");
+        SpliceResult badReplaceRes = splicer.splice(
+                root, file, "src/main/java/com/acme/ChatMessage.java", true, existing, badReplace);
+        assertFalse(badReplaceRes.isSyntaxValid());
+        assertTrue(badReplaceRes.syntaxErrors().get(0).contains("not found"));
+
+        // 2. INSERT_MEMBER redeclaring nested `record ChatMessage` must be rejected by AST duplicate-type gate
+        SpliceRequest nestedDup = new SpliceRequest(
+                Operation.INSERT_MEMBER,
+                "ChatMessage",
+                0,
+                0,
+                List.of(),
+                "record ChatMessage(String role, String content) {}");
+        SpliceResult nestedDupRes = splicer.splice(
+                root, file, "src/main/java/com/acme/ChatMessage.java", true, existing, nestedDup);
+        assertFalse(nestedDupRes.isSyntaxValid());
+        assertTrue(nestedDupRes.syntaxErrors().get(0).contains("Duplicate type declaration"));
+    }
 }

@@ -5,15 +5,34 @@ import com.andare.lang.java.JavaAstRepoMapper.MemberSpan;
 import com.andare.lang.java.JavaAstRepoMapper.ParseCheckResult;
 import com.andare.lang.java.JavaAstRepoMapper.TypeOutline;
 
+import javax.tools.Diagnostic;
+import javax.tools.DiagnosticCollector;
+import javax.tools.FileObject;
+import javax.tools.ForwardingJavaFileManager;
+import javax.tools.JavaCompiler;
+import javax.tools.JavaFileManager;
+import javax.tools.JavaFileObject;
+import javax.tools.SimpleJavaFileObject;
+import javax.tools.StandardJavaFileManager;
+import javax.tools.ToolProvider;
+import java.io.ByteArrayOutputStream;
+import java.io.File;
 import java.io.IOException;
+import java.io.OutputStream;
+import java.io.StringWriter;
+import java.net.URI;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
 
 /**
  * Deterministic AST character-offset splicer for Java 21 source files.
@@ -100,7 +119,9 @@ public final class JavaAstSplicer {
         if (op == Operation.NEW_FILE) {
             String assembled = assembleNewFile(relativePath, rawCode, allImports);
             ParseCheckResult check = JavaAstRepoMapper.parseSingleSource(workspaceRoot, targetFile, assembled);
-            return new SpliceResult(assembled, check.syntaxErrors(), "NEW_FILE " + relativePath);
+            List<String> errors = collectSemanticAndCompileErrors(
+                    workspaceRoot, relativePath, "", assembled, check);
+            return new SpliceResult(assembled, errors, "NEW_FILE " + relativePath);
         }
 
         // For member/line edits inside an existing file, hoist any accidental top-level package/import lines
@@ -127,13 +148,21 @@ public final class JavaAstSplicer {
                         + baseSource.substring(targetSpan.endOffset());
                 summary = "REPLACE_SYMBOL " + targetSpan.name() + " (L" + targetSpan.startLine() + "-L" + targetSpan.endLine() + ")";
             } else {
-                // Target symbol doesn't exist yet -> gracefully insert as new member on primary type
-                TypeOutline owner = resolveOwnerType(outline, request.targetSymbol());
-                splicedBody = insertBeforeClassClose(baseSource, owner, memberCode);
-                summary = "INSERT_MEMBER into " + owner.name();
+                // Never silently append a class-level or missing-symbol REPLACE_SYMBOL blob at the bottom of the class
+                List<String> existingMethods = outline.types().stream()
+                        .flatMap(t -> t.memberSpans().stream().map(MemberSpan::name))
+                        .distinct()
+                        .limit(15)
+                        .toList();
+                return new SpliceResult(
+                        baseSource,
+                        List.of("Target symbol '" + request.targetSymbol() + "' not found in " + relativePath
+                                + " (existing members: " + String.join(", ", existingMethods)
+                                + "). Use an exact existing method name for REPLACE_SYMBOL, or use INSERT_MEMBER for a single new method."),
+                        "REJECTED REPLACE_SYMBOL " + request.targetSymbol());
             }
         } else {
-            // INSERT_MEMBER: check if an identical method name + arity already exists to avoid duplicate method error
+            // INSERT_MEMBER: check if an identical method/constructor name + arity already exists
             String inferredMethodName = extractDeclaredMethodName(memberCode);
             MemberSpan duplicate = inferredMethodName.isEmpty()
                     ? null
@@ -153,7 +182,9 @@ public final class JavaAstSplicer {
 
         String withImports = spliceMissingImports(workspaceRoot, targetFile, splicedBody, allImports);
         ParseCheckResult finalCheck = JavaAstRepoMapper.parseSingleSource(workspaceRoot, targetFile, withImports);
-        return new SpliceResult(withImports, finalCheck.syntaxErrors(), summary);
+        List<String> errors = collectSemanticAndCompileErrors(
+                workspaceRoot, relativePath, baseSource, withImports, finalCheck);
+        return new SpliceResult(withImports, errors, summary);
     }
 
     private static String assembleNewFile(String relativePath, String rawCode, Set<String> importsToAdd) {
@@ -534,5 +565,229 @@ public final class JavaAstSplicer {
             s = s.substring(0, s.length() - 1).trim();
         }
         return s;
+    }
+
+    /**
+     * Combines syntax diagnostics, deterministic AST duplicate-member/duplicate-type checks,
+     * and (when compiled workspace classes are available) an in-memory JDK 21 {@code javac}
+     * type-check so bogus types, duplicate constructors, and invalid {@code @Override}
+     * annotations are caught before showing {@code [y/N]}.
+     */
+    private static List<String> collectSemanticAndCompileErrors(
+            Path workspaceRoot,
+            String relativePath,
+            String previousSource,
+            String candidateSource,
+            ParseCheckResult parseCheck) {
+        List<String> errors = new ArrayList<>();
+        if (parseCheck != null && parseCheck.syntaxErrors() != null) {
+            errors.addAll(parseCheck.syntaxErrors());
+        }
+        if (!errors.isEmpty()) {
+            return List.copyOf(errors);
+        }
+
+        FileOutline outline = parseCheck != null ? parseCheck.outline() : null;
+        if (outline != null) {
+            // 1. Reject duplicate type names (e.g. nested `record ChatMessage` inside `record ChatMessage`)
+            Set<String> seenTypes = new HashSet<>();
+            for (TypeOutline t : outline.types()) {
+                if (!seenTypes.add(t.name())) {
+                    errors.add("Duplicate type declaration '" + t.name() + "' in " + relativePath
+                            + " (do not redeclare the enclosing class/record inside javaCode).");
+                }
+                // 2. Reject duplicate method or constructor signatures in the same type
+                Set<String> seenSignatures = new HashSet<>();
+                for (MemberSpan ms : t.memberSpans()) {
+                    String normSig = normalizeMemberKey(ms);
+                    if (!seenSignatures.add(normSig)) {
+                        errors.add("Duplicate member '" + ms.signature() + "' in " + t.name()
+                                + " (L" + ms.startLine() + "). Use REPLACE_SYMBOL on the existing member instead.");
+                    }
+                }
+            }
+        }
+        if (!errors.isEmpty()) {
+            return List.copyOf(errors);
+        }
+
+        // 3. Fast in-memory javac type-check when workspace target/classes (or build/classes) exists
+        if (workspaceRoot != null && outline != null && hasCompiledClasses(workspaceRoot)) {
+            errors.addAll(typeCheckInMemory(workspaceRoot, relativePath, outline.packageName(), previousSource, candidateSource));
+        }
+        return List.copyOf(errors);
+    }
+
+    private static String normalizeMemberKey(MemberSpan ms) {
+        String sig = ms.signature() == null ? "" : ms.signature();
+        int open = sig.indexOf('(');
+        int close = sig.lastIndexOf(')');
+        if (open < 0 || close < open) {
+            return ms.name() + "()";
+        }
+        String inside = sig.substring(open + 1, close).trim();
+        if (inside.isEmpty()) {
+            return ms.name() + "()";
+        }
+        List<String> types = new ArrayList<>();
+        int depth = 0;
+        StringBuilder cur = new StringBuilder();
+        for (int i = 0; i < inside.length(); i++) {
+            char c = inside.charAt(i);
+            if (c == '<' || c == '(' || c == '[') {
+                depth++;
+                cur.append(c);
+            } else if (c == '>' || c == ')' || c == ']') {
+                depth = Math.max(0, depth - 1);
+                cur.append(c);
+            } else if (c == ',' && depth == 0) {
+                types.add(extractParamTypeOnly(cur.toString()));
+                cur.setLength(0);
+            } else {
+                cur.append(c);
+            }
+        }
+        if (!cur.isEmpty()) {
+            types.add(extractParamTypeOnly(cur.toString()));
+        }
+        return ms.name() + "(" + String.join(",", types) + ")";
+    }
+
+    private static String extractParamTypeOnly(String param) {
+        String cleaned = param.trim().replaceAll("@[A-Za-z0-9_.]+(?:\\([^)]*\\))?\\s*", "");
+        cleaned = cleaned.replaceFirst("^final\\s+", "").trim();
+        int lastSpace = cleaned.lastIndexOf(' ');
+        String typePart = lastSpace > 0 ? cleaned.substring(0, lastSpace).trim() : cleaned;
+        // Erase generics for JVM erasure duplicate check (e.g. List<String> -> List)
+        return typePart.replaceAll("<[^>]*>", "").replaceAll("\\s+", "");
+    }
+
+    private static boolean hasCompiledClasses(Path workspaceRoot) {
+        return Files.isDirectory(workspaceRoot.resolve("target/classes"))
+                || Files.isDirectory(workspaceRoot.resolve("build/classes/java/main"));
+    }
+
+    private static List<String> typeCheckInMemory(
+            Path workspaceRoot,
+            String relativePath,
+            String packageName,
+            String previousSource,
+            String candidateSource) {
+        JavaCompiler compiler = ToolProvider.getSystemJavaCompiler();
+        if (compiler == null) {
+            return List.of();
+        }
+        DiagnosticCollector<JavaFileObject> diagnostics = new DiagnosticCollector<>();
+        try (StandardJavaFileManager stdManager =
+                     compiler.getStandardFileManager(diagnostics, Locale.ROOT, StandardCharsets.UTF_8);
+             InMemoryClassFileManager memManager = new InMemoryClassFileManager(stdManager)) {
+
+            List<String> options = new ArrayList<>();
+            options.add("-proc:none");
+            options.add("--release");
+            options.add("21");
+            String cp = buildWorkspaceClasspath(workspaceRoot);
+            if (!cp.isEmpty()) {
+                options.add("-classpath");
+                options.add(cp);
+            }
+            Path mainSrc = workspaceRoot.resolve("src/main/java");
+            if (Files.isDirectory(mainSrc)) {
+                options.add("-sourcepath");
+                options.add(mainSrc.toAbsolutePath().toString());
+            }
+
+            String fileName = relativePath.contains("/")
+                    ? relativePath.substring(relativePath.lastIndexOf('/') + 1)
+                    : relativePath;
+            String pkgPath = (packageName == null || packageName.isBlank())
+                    ? ""
+                    : packageName.replace('.', '/') + "/";
+            URI uri = URI.create("string:///" + pkgPath + fileName);
+            JavaFileObject sourceObj = new SimpleJavaFileObject(uri, JavaFileObject.Kind.SOURCE) {
+                @Override
+                public CharSequence getCharContent(boolean ignoreEncodingErrors) {
+                    return candidateSource;
+                }
+            };
+
+            JavaCompiler.CompilationTask task = compiler.getTask(
+                    new StringWriter(),
+                    memManager,
+                    diagnostics,
+                    options,
+                    null,
+                    List.of(sourceObj));
+            if (Boolean.TRUE.equals(task.call())) {
+                return List.of();
+            }
+
+            List<String> errors = new ArrayList<>();
+            for (Diagnostic<? extends JavaFileObject> d : diagnostics.getDiagnostics()) {
+                if (d.getKind() != Diagnostic.Kind.ERROR) {
+                    continue;
+                }
+                String msg = d.getMessage(Locale.ROOT);
+                // Avoid false positives when a third-party Maven dep isn't packaged into a shaded jar
+                if (msg.contains("package ") && msg.contains(" does not exist")
+                        && previousSource != null && !previousSource.isEmpty()) {
+                    String missingPkg = msg.replaceFirst("(?s).*package\\s+([A-Za-z0-9_.]+)\\s+does not exist.*", "$1");
+                    if (previousSource.contains("import " + missingPkg)) {
+                        continue;
+                    }
+                }
+                errors.add("L" + d.getLineNumber() + ": " + msg);
+                if (errors.size() >= 6) {
+                    break;
+                }
+            }
+            return errors;
+        } catch (IOException e) {
+            return List.of();
+        }
+    }
+
+    private static String buildWorkspaceClasspath(Path root) {
+        List<String> entries = new ArrayList<>();
+        for (String rel : List.of("target/classes", "target/test-classes", "build/classes/java/main")) {
+            Path p = root.resolve(rel);
+            if (Files.isDirectory(p)) {
+                entries.add(p.toAbsolutePath().toString());
+            }
+        }
+        for (String dirName : List.of("target", "build/libs")) {
+            Path dir = root.resolve(dirName);
+            if (Files.isDirectory(dir)) {
+                try (Stream<Path> s = Files.list(dir)) {
+                    s.filter(p -> p.getFileName().toString().endsWith(".jar")
+                                    && !p.getFileName().toString().startsWith("original-"))
+                            .forEach(p -> entries.add(p.toAbsolutePath().toString()));
+                } catch (IOException ignored) {
+                    // Best-effort jar discovery.
+                }
+            }
+        }
+        return String.join(File.pathSeparator, entries);
+    }
+
+    private static final class InMemoryClassFileManager extends ForwardingJavaFileManager<StandardJavaFileManager> {
+        private InMemoryClassFileManager(StandardJavaFileManager fileManager) {
+            super(fileManager);
+        }
+
+        @Override
+        public JavaFileObject getJavaFileForOutput(
+                JavaFileManager.Location location,
+                String className,
+                JavaFileObject.Kind kind,
+                FileObject sibling) {
+            URI uri = URI.create("mem:///" + className.replace('.', '/') + kind.extension);
+            return new SimpleJavaFileObject(uri, kind) {
+                @Override
+                public OutputStream openOutputStream() {
+                    return new ByteArrayOutputStream();
+                }
+            };
+        }
     }
 }

@@ -14,6 +14,7 @@ public final class ModelProfileRegistry {
         this(
                 List.of(
                         new LiquidLocalProfile(),
+                        new QwenCoderProfile(),
                         new MellumLocalProfile(),
                         new CodestralLocalProfile(),
                         new MistralPlannerProfile()),

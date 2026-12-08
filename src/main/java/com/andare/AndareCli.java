@@ -485,9 +485,9 @@ public final class AndareCli {
                   /mode [code|plan|helper]    Switch active mode
                   /test [TestClass]           Run project build/tests ([y/N] approval)
                   /undo                       Revert the last applied file edit
-                  /use <preset|model>         Switch BOTH Planner & Coder (e.g. '/use liquid' or '/use ministral')
+                  /use <preset|model>         Switch BOTH Planner & Coder (e.g. '/use liquid-fast', '/use liquid-big', '/use qwen', '/use ministral')
                   /planner <model>            Switch local Planner model
-                  /coder <preset|model>       Switch local Coder (liquid, liquid-1.2b, liquid-2.6b, ministral, codestral-local, mellum)
+                  /coder <preset|model>       Switch local Coder (liquid-fast, liquid-big, liquid-8b, qwen, qwen-7b, ministral, codestral-local, mellum)
                   /models                     List curated presets and installed local models
                   /status                     Show active models, tuning, and undo stack
                   /clear                      Clear session history and pinned context

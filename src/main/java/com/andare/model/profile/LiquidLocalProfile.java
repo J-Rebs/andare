@@ -28,7 +28,21 @@ public final class LiquidLocalProfile implements ModelProfile {
 
     @Override
     public ModelInferenceOptions inferenceOptions(String modelName, HardwareProfile hardware) {
+        String lower = modelName == null ? "" : modelName.toLowerCase();
+        boolean isLargeMoe = lower.contains("8b") || lower.contains("24b");
         if (hardware.isConstrainedMemory()) {
+            if (isLargeMoe) {
+                return new ModelInferenceOptions(
+                        4096,
+                        0,
+                        hardware.recommendedCpuThreads(),
+                        128,
+                        true,
+                        true,
+                        "5m",
+                        DEFAULT_TEMPERATURE,
+                        512);
+            }
             return new ModelInferenceOptions(
                     4096,
                     hardware.appleSilicon() ? 99 : null,

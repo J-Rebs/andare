@@ -95,7 +95,7 @@ public record CliConfig(
                     ModelPreset p = ModelPreset.fromId(val)
                             .orElseThrow(() -> new IllegalArgumentException(
                                     "Unknown --coder-preset '" + val
-                                            + "' (expected: liquid, liquid-1.2b, liquid-2.6b, ministral, ministral-reasoning, codestral-local, mellum, mellum-thinking, codestral-22b)"));
+                                            + "' (expected: liquid, liquid-fast, liquid-big, liquid-8b, liquid-1.2b, qwen, qwen-7b, ministral, ministral-reasoning, codestral-local, mellum, mellum-thinking, codestral-22b)"));
                     coder = p.modelId();
                     presetName = p.presetId();
                 }
@@ -183,7 +183,7 @@ public record CliConfig(
 
                 LOCAL MODELS (100%% LOCAL, ZERO API KEYS):
                   --planner-model <name>       Planner & helper model (default: liquid LFM3-1.7B on 8 GB, ministral on 16 GB+)
-                  --coder-preset <preset>      liquid | liquid-1.2b | liquid-2.6b | ministral | ministral-reasoning | codestral-local | mellum | mellum-thinking | codestral-22b
+                  --coder-preset <preset>      liquid | liquid-fast | liquid-big | liquid-8b | qwen | qwen-7b | ministral | codestral-local | mellum | codestral-22b
                   --coder-model <name>         Custom local Ollama/GGUF coder model ID
                   --single-model <name>        Use one local model for both planning and coding
                   --provider <ollama|openai-compatible>  Local backend provider (default: ollama)

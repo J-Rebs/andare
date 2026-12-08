@@ -12,7 +12,19 @@ public enum ModelPreset {
             "liquid",
             "hf.co/LiquidAI/LFM3-1.7B-GGUF:Q4_K_M",
             1.02,
-            "Liquid LFM3 1.7B (Q4_K_M, Metal GPU num_gpu=99) — ultra-fast 8 GB default (0s swap, JSON grammar)"),
+            "Liquid LFM3 1.7B (alias: liquid-fast, Metal GPU num_gpu=99) — ultra-fast 8 GB default"),
+
+    LIQUID_BIG(
+            "liquid-big",
+            "hf.co/LiquidAI/LFM2-2.6B-GGUF:Q4_K_M",
+            1.46,
+            "Liquid LFM2 2.6B (alias: liquid-2.6b, Metal GPU num_gpu=99) — bigger Metal-resident Liquid model"),
+
+    LIQUID_8B(
+            "liquid-8b",
+            "hf.co/LiquidAI/LFM2.5-8B-A1B-GGUF:Q4_K_M",
+            4.81,
+            "Liquid LFM2.5 8B-A1B MoE (1B active params) — best on 16 GB+ (CPU mmap on 8 GB)"),
 
     LIQUID_1_2B(
             "liquid-1.2b",
@@ -20,11 +32,17 @@ public enum ModelPreset {
             0.68,
             "Liquid LFM2.5 1.2B Instruct (Q4_K_M, Metal GPU) — featherweight 0.68 GiB Liquid model"),
 
-    LIQUID_2_6B(
-            "liquid-2.6b",
-            "hf.co/LiquidAI/LFM2-2.6B-GGUF:Q4_K_M",
-            1.46,
-            "Liquid LFM2 2.6B (Q4_K_M, Metal GPU) — larger 2.6B Liquid model for 8 GB Macs"),
+    QWEN(
+            "qwen",
+            "qwen2.5-coder:3b",
+            1.93,
+            "Qwen2.5-Coder 3B (Q4_K_M, Metal GPU) — purpose-built Java/code model for 8 GB Macs"),
+
+    QWEN_7B(
+            "qwen-7b",
+            "qwen2.5-coder:7b",
+            4.68,
+            "Qwen2.5-Coder 7B (Q4_K_M) — strong coding model for 16 GB+ (CPU mmap on 8 GB)"),
 
     MINISTRAL_PLANNER(
             "ministral",
@@ -136,14 +154,21 @@ public enum ModelPreset {
         if ("reasoning".equals(normalized)) {
             return Optional.of(MINISTRAL_REASONING);
         }
-        if ("lfm".equals(normalized) || "lfm3".equals(normalized) || "lfm3-1.7b".equals(normalized)) {
+        if ("lfm".equals(normalized) || "lfm3".equals(normalized) || "lfm3-1.7b".equals(normalized)
+                || "liquid-fast".equals(normalized)) {
             return Optional.of(LIQUID);
         }
         if ("lfm2.5".equals(normalized)) {
             return Optional.of(LIQUID_1_2B);
         }
-        if ("lfm2".equals(normalized)) {
-            return Optional.of(LIQUID_2_6B);
+        if ("lfm2".equals(normalized) || "liquid-2.6b".equals(normalized)) {
+            return Optional.of(LIQUID_BIG);
+        }
+        if ("qwen2.5".equals(normalized) || "qwen-coder".equals(normalized) || "qwen-3b".equals(normalized)) {
+            return Optional.of(QWEN);
+        }
+        if ("qwen2.5-7b".equals(normalized) || "qwen-coder-7b".equals(normalized)) {
+            return Optional.of(QWEN_7B);
         }
         return Optional.empty();
     }

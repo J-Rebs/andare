@@ -34,11 +34,15 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 /**
  * 4-Stage Ultra-Low-Latency Coding Pipeline tailored for {@code LFM3-1.7B} on
@@ -64,6 +68,7 @@ public final class LiquidCodingPipeline {
     public static final int EDIT_METHOD_MAX_TOKENS = 512;
     public static final int NEW_FILE_MAX_TOKENS = 768;
     private static final int MAX_BUILD_REPAIR_ROUNDS = 2;
+    private static final DateTimeFormatter TRACE_TS = DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss");
 
     public record PlannedFileStep(String filePath, String anchorSymbol, String changeSummary) {}
 
@@ -75,6 +80,7 @@ public final class LiquidCodingPipeline {
     private final RunBuildTestTool buildTestTool;
     private final TerminalPrinter printer;
     private final JavaAstSplicer splicer = new JavaAstSplicer();
+    private final Path tracesDir;
 
     public LiquidCodingPipeline(
             ModelClient client,
@@ -84,6 +90,18 @@ public final class LiquidCodingPipeline {
             EditFileTool editTool,
             RunBuildTestTool buildTestTool,
             TerminalPrinter printer) {
+        this(client, context, javaPack, tools, editTool, buildTestTool, printer, defaultTracesDir());
+    }
+
+    public LiquidCodingPipeline(
+            ModelClient client,
+            SessionContext context,
+            JavaLanguagePack javaPack,
+            ToolRegistry tools,
+            EditFileTool editTool,
+            RunBuildTestTool buildTestTool,
+            TerminalPrinter printer,
+            Path tracesDir) {
         this.client = client;
         this.context = context;
         this.javaPack = javaPack;
@@ -91,6 +109,12 @@ public final class LiquidCodingPipeline {
         this.editTool = editTool;
         this.buildTestTool = buildTestTool;
         this.printer = printer;
+        this.tracesDir = tracesDir;
+    }
+
+    public static Path defaultTracesDir() {
+        String home = System.getProperty("user.home", ".");
+        return Path.of(home, ".andare", "traces");
     }
 
     public List<PlannedFileStep> routeOnly(String task, String modelName, CancellationToken token)
@@ -103,7 +127,7 @@ public final class LiquidCodingPipeline {
         printer.info("Stage 1 [AST+BM25]: selected top " + sliceFiles.size()
                 + " class(es) (~" + Math.max(1, bm25Slice.length() / 4) + " tok) in " + ms + " ms.");
 
-        return runStage2Routing(task, bm25Slice, modelName, token);
+        return runStage2Routing(task, bm25Slice, modelName, new StringBuilder(), token);
     }
 
     public String execute(String task, String modelName, CancellationToken token) throws IOException {
@@ -119,6 +143,13 @@ public final class LiquidCodingPipeline {
         WorkspaceGuard guard = context.guard();
         JavaAstRepoMapper mapper = javaPack.astRepoMapper();
 
+        StringBuilder trace = new StringBuilder();
+        trace.append("# Andare 4-Stage Pipeline Trace\n")
+                .append("- Project: `").append(guard.root()).append("`\n")
+                .append("- Routing model: `").append(routingModel).append("`\n")
+                .append("- Coding model: `").append(codingModel).append("`\n")
+                .append("- Task: ").append(task).append("\n\n");
+
         // Stage 1: Deterministic AST Repo Map + BM25 Top-K Slicing (0 LLM tokens)
         long t0 = System.nanoTime();
         List<RankedFile> sliceFiles = mapper.selectTopRelevantFiles(guard.root(), task, BM25_TOP_K);
@@ -126,9 +157,11 @@ public final class LiquidCodingPipeline {
         long stage1Ms = Math.max(1L, (System.nanoTime() - t0) / 1_000_000L);
         printer.info("Stage 1 [AST+BM25]: top " + sliceFiles.size()
                 + " class(es) (~" + Math.max(1, bm25Slice.length() / 4) + " tok) in " + stage1Ms + " ms.");
+        trace.append("## Stage 1: AST + BM25 Slice (").append(stage1Ms).append(" ms)\n```text\n")
+                .append(bm25Slice).append("\n```\n\n");
 
         // Stage 2: Constrained File & Anchor Routing Turn (JSON Schema, max 180 tok, think=false)
-        List<PlannedFileStep> steps = runStage2Routing(task, bm25Slice, routingModel, token);
+        List<PlannedFileStep> steps = runStage2Routing(task, bm25Slice, routingModel, trace, token);
         if (sequentialSwap && !routingModel.equalsIgnoreCase(codingModel)) {
             try {
                 client.unloadModel(routingModel);
@@ -137,6 +170,7 @@ public final class LiquidCodingPipeline {
             }
         }
         if (steps.isEmpty()) {
+            writeTraceQuietly(guard.root(), trace);
             return "No target files routed for task.";
         }
 
@@ -149,38 +183,48 @@ public final class LiquidCodingPipeline {
         }
         printer.println(summary.toString().trim());
 
-        // Stage 3: Per-File AST SourcePositions Splicing + In-Memory JavacTask Syntax Check
+        // Stage 3: Per-File AST SourcePositions Splicing + In-Memory AST/javac Gate
         int appliedCount = 0;
+        Set<String> modifiedRelPaths = new LinkedHashSet<>();
         StringBuilder priorStepSignatures = new StringBuilder();
         for (PlannedFileStep step : steps) {
             if (token != null && token.isCancelled()) {
+                writeTraceQuietly(guard.root(), trace);
                 return "Cancelled.";
             }
             String effectiveSlice = priorStepSignatures.isEmpty()
                     ? bm25Slice
                     : "Updated/Created Earlier in This Task:\n" + priorStepSignatures + "\n" + bm25Slice;
-            String stepOutcome = executeStage3FileStep(task, step, effectiveSlice, codingModel, "", token);
+            String stepOutcome = executeStage3FileStep(task, step, effectiveSlice, codingModel, "", trace, token);
             printer.info(stepOutcome);
             summary.append("- ").append(stepOutcome).append('\n');
             if (stepOutcome.startsWith("Applied edit")) {
                 appliedCount++;
+                Path resolved = resolveStepPath(guard, step.filePath());
+                modifiedRelPaths.add(guard.relativize(resolved).replace('\\', '/'));
                 appendUpdatedFileSignature(guard, step.filePath(), priorStepSignatures);
             }
         }
 
         if (appliedCount == 0) {
+            Path traceFile = writeTraceQuietly(guard.root(), trace);
+            if (traceFile != null) {
+                printer.info("Trace saved: " + traceFile);
+            }
             context.addTurn(ChatMessage.Role.USER, task);
             context.addTurn(ChatMessage.Role.ASSISTANT, summary.toString().trim());
             return summary.toString().trim();
         }
         context.invalidateStructure();
 
-        // Stage 4: Build/Test Verification & Targeted AST Symbol Repair
+        // Stage 4: Build/Test Verification & Targeted AST Symbol Repair (strictly scoped to modified files)
         for (int repair = 0; repair <= MAX_BUILD_REPAIR_ROUNDS; repair++) {
             RunBuildTestTool.BuildRunResult verifyRes = buildTestTool.runStructured("test", "");
             String verifyOut = verifyRes.formattedOutput();
             printer.println(verifyOut);
             summary.append("\nVerification:\n").append(verifyOut).append('\n');
+            trace.append("## Stage 4: Verification (round ").append(repair + 1).append(")\n```text\n")
+                    .append(verifyOut).append("\n```\n\n");
             if (verifyRes.passed() || verifyRes.declined()) {
                 break;
             }
@@ -189,7 +233,7 @@ public final class LiquidCodingPipeline {
             }
 
             List<LogIssue> issues = verifyRes.issues();
-            PlannedFileStep repairStep = pickRepairTarget(issues, steps, guard);
+            PlannedFileStep repairStep = pickRepairTarget(issues, steps, modifiedRelPaths, guard);
             if (repairStep == null) {
                 break;
             }
@@ -202,7 +246,7 @@ public final class LiquidCodingPipeline {
                     ? bm25Slice
                     : "Updated/Created Earlier in This Task:\n" + priorStepSignatures + "\n" + bm25Slice;
             String repairOutcome = executeStage3FileStep(
-                    task, repairStep, effectiveSlice, codingModel, compilerFeedback, token);
+                    task, repairStep, effectiveSlice, codingModel, compilerFeedback, trace, token);
             printer.info(repairOutcome);
             summary.append("- Repair: ").append(repairOutcome).append('\n');
             if (!repairOutcome.startsWith("Applied edit")) {
@@ -210,6 +254,11 @@ public final class LiquidCodingPipeline {
             }
             appendUpdatedFileSignature(guard, repairStep.filePath(), priorStepSignatures);
             context.invalidateStructure();
+        }
+
+        Path traceFile = writeTraceQuietly(guard.root(), trace);
+        if (traceFile != null) {
+            printer.info("Trace saved: " + traceFile);
         }
 
         String finalOut = summary.toString().trim();
@@ -222,6 +271,7 @@ public final class LiquidCodingPipeline {
             String task,
             String bm25Slice,
             String modelName,
+            StringBuilder trace,
             CancellationToken token) throws IOException {
         printer.phaseBanner("ROUTE", modelName);
         String pinned = context.formatPinnedBrief(900);
@@ -238,6 +288,7 @@ public final class LiquidCodingPipeline {
                 Rules:
                 - Order dependency/new files FIRST, then registration/caller files SECOND.
                 - Use exact relative paths under src/main/java/... (e.g. src/main/java/com/ecco/tools/ClearContextTool.java).
+                - Do NOT route edits to immutable data records (like ChatMessage) unless the user specifically asks to change that record.
                 - Set anchorSymbol to the exact method name to edit, or the class name when adding a new method or creating a new file.
                 - Only set clarifyingQuestion (and leave orderedFiles empty) if the request is genuinely ambiguous and cannot be inferred from the repo map.
                 """;
@@ -249,6 +300,7 @@ public final class LiquidCodingPipeline {
         ChatTurnResult res = client.chatStructured(
                 modelName, messages, routingJsonSchema(), ROUTING_MAX_TOKENS, createLoadObserver(), token);
         printMetrics("route", res.metrics());
+        trace.append("## Stage 2: Routing JSON\n```json\n").append(res.content()).append("\n```\n\n");
 
         RoutingDecision decision = parseRoutingDecision(res.content());
         if (decision.orderedFiles.isEmpty() && !decision.clarifyingQuestion.isEmpty()) {
@@ -272,6 +324,7 @@ public final class LiquidCodingPipeline {
             String bm25Slice,
             String modelName,
             String compilerFeedback,
+            StringBuilder trace,
             CancellationToken token) throws IOException {
         WorkspaceGuard guard = context.guard();
         Path resolvedPath = resolveStepPath(guard, step.filePath());
@@ -288,12 +341,13 @@ public final class LiquidCodingPipeline {
                 ? """
                   You generate a single deterministic Java 21 AST splice for ONE file.
                   Choose operation:
-                  - "REPLACE_SYMBOL": replace the entire targetSymbol method/constructor with javaCode (include full method signature + body).
-                  - "INSERT_MEMBER": insert a new method or field inside the class (javaCode is the complete new method/field).
+                  - "REPLACE_SYMBOL": replace ONE existing method/constructor named in targetSymbol with javaCode (exact existing method name, single method only).
+                  - "INSERT_MEMBER": insert ONE brand-new method or field inside the class (never redeclare constructors, existing methods, or the enclosing class/record).
                   - "REPLACE_LINES": replace exact line numbers startLine..endLine (inclusive) shown in Anchor Source with javaCode.
                   Rules:
                   - Put any needed new imports in importsToAdd (fully-qualified class names, no 'import ' prefix needed).
-                  - Do NOT write placeholder TODOs or stub comments; write real working Java 21 code using the fields and methods shown.
+                  - Only use real types visible in the file or Collaborator Signatures (never invent fake types).
+                  - Do NOT write TODOs, stubs, or thinking-out-loud comments; write real working Java 21 code.
                   """
                 : """
                   You create a brand-new Java 21 source file.
@@ -323,23 +377,37 @@ public final class LiquidCodingPipeline {
         SpliceRequest req = parseSpliceRequest(turn.content(), exists, step.anchorSymbol());
         SpliceResult spliced = splicer.splice(guard.root(), resolvedPath, relPath, exists, existingSource, req);
 
-        // Immediate in-memory JavacTask syntax gate (< 10 ms): auto-heal once before prompting user
+        trace.append("## Stage 3: ").append(relPath).append(" [").append(step.anchorSymbol()).append("]\n")
+                .append("Raw JSON:\n```json\n").append(turn.content()).append("\n```\n")
+                .append("Splice op: ").append(spliced.appliedOperationSummary()).append('\n');
+
+        // Immediate in-memory AST + duplicate-member + javac gate: auto-heal once before prompting user
         if (!spliced.isSyntaxValid()) {
-            printer.warn("  In-memory syntax check caught error (" + spliced.syntaxErrors().get(0)
-                    + ") — running 1 fast JSON syntax repair...");
+            trace.append("Gate errors (attempt 1):\n- ").append(String.join("\n- ", spliced.syntaxErrors())).append("\n\n");
+            printer.warn("  In-memory AST/javac gate caught error (" + spliced.syntaxErrors().get(0)
+                    + ") — running 1 fast JSON repair...");
             messages.add(ChatMessage.of(ChatMessage.Role.ASSISTANT, turn.content()));
             messages.add(ChatMessage.of(
                     ChatMessage.Role.USER,
-                    "Javac syntax error after splicing:\n" + String.join("\n", spliced.syntaxErrors())
-                            + "\nReturn corrected JSON with valid Java 21 syntax and balanced braces."));
+                    "AST / javac check failed after splicing:\n" + String.join("\n", spliced.syntaxErrors())
+                            + "\nReturn corrected JSON fixing every error above (no duplicate methods/constructors, no invented types, valid Java 21 syntax)."));
             ChatTurnResult retryTurn = client.chatStructured(
                     modelName, messages, editJsonSchema(), maxTokens, createLoadObserver(), token);
-            printMetrics("syntax-fix", retryTurn.metrics());
+            printMetrics("gate-fix", retryTurn.metrics());
             SpliceRequest retryReq = parseSpliceRequest(retryTurn.content(), exists, step.anchorSymbol());
             spliced = splicer.splice(guard.root(), resolvedPath, relPath, exists, existingSource, retryReq);
+            trace.append("Repair JSON:\n```json\n").append(retryTurn.content()).append("\n```\n")
+                    .append("Repair op: ").append(spliced.appliedOperationSummary()).append('\n');
         }
 
-        return editTool.applyPreparedContent(relPath, spliced.splicedSource(), !exists);
+        if (!spliced.isSyntaxValid()) {
+            trace.append("Gate REJECTED edit:\n- ").append(String.join("\n- ", spliced.syntaxErrors())).append("\n\n");
+            return "Skipped invalid edit to " + relPath + " (AST/javac gate: " + spliced.syntaxErrors().get(0) + ").";
+        }
+
+        String applyOut = editTool.applyPreparedContent(relPath, spliced.splicedSource(), !exists);
+        trace.append("Outcome: ").append(applyOut).append("\n\n");
+        return applyOut;
     }
 
     private static void appendUpdatedFileSignature(WorkspaceGuard guard, String rawPath, StringBuilder dest) {
@@ -504,15 +572,42 @@ public final class LiquidCodingPipeline {
     private PlannedFileStep pickRepairTarget(
             List<LogIssue> issues,
             List<PlannedFileStep> originalSteps,
+            Set<String> modifiedRelPaths,
             WorkspaceGuard guard) {
+        // Only repair files actually modified in Stage 3 (never mutate unrelated test files!)
         for (LogIssue issue : issues) {
             if (issue.primarySourceFile() != null && Files.isRegularFile(issue.primarySourceFile())) {
                 String rel = guard.relativize(issue.primarySourceFile()).replace('\\', '/');
+                if (!modifiedRelPaths.contains(rel)) {
+                    continue;
+                }
                 String anchor = findEnclosingMemberAtLine(guard.root(), issue.primarySourceFile(), issue.primaryLine());
                 return new PlannedFileStep(rel, anchor, "Fix compiler/test error: " + issue.message());
             }
         }
-        return originalSteps.isEmpty() ? null : originalSteps.get(0);
+        for (PlannedFileStep step : originalSteps) {
+            if (modifiedRelPaths.contains(step.filePath().replace('\\', '/'))) {
+                return step;
+            }
+        }
+        return null;
+    }
+
+    private Path writeTraceQuietly(Path projectRoot, StringBuilder trace) {
+        if (tracesDir == null) {
+            return null;
+        }
+        try {
+            Files.createDirectories(tracesDir);
+            String projName = projectRoot.getFileName() != null
+                    ? projectRoot.getFileName().toString().replaceAll("[^a-zA-Z0-9._-]", "_")
+                    : "project";
+            Path out = tracesDir.resolve(projName + "-" + LocalDateTime.now().format(TRACE_TS) + ".md");
+            Files.writeString(out, trace.toString(), StandardCharsets.UTF_8);
+            return out;
+        } catch (IOException ignored) {
+            return null;
+        }
     }
 
     private static String findEnclosingMemberAtLine(Path root, Path file, int line) {

@@ -13,6 +13,8 @@ import com.andare.model.ModelClient;
 import com.andare.model.ToolCall;
 import com.andare.model.ToolDefinition;
 import com.andare.model.profile.LiquidLocalProfile;
+import com.andare.model.profile.MistralPlannerProfile;
+import com.andare.model.profile.QwenCoderProfile;
 import com.andare.tools.EditFileTool;
 import com.andare.tools.ReadFileTool;
 import com.andare.tools.ReadSymbolTool;
@@ -84,9 +86,17 @@ public final class DualModelOrchestrator {
     private record PlanOutcome(CodingPlan plan, List<ToolExcerpt> gatheredExcerpts, String repoMap) {}
 
     private static final LiquidLocalProfile LIQUID_PROFILE = new LiquidLocalProfile();
+    private static final QwenCoderProfile QWEN_PROFILE = new QwenCoderProfile();
+    private static final MistralPlannerProfile MISTRAL_PROFILE = new MistralPlannerProfile();
+
+    private static boolean usesStructuredAstPipeline(String modelName) {
+        return LIQUID_PROFILE.matches(modelName)
+                || QWEN_PROFILE.matches(modelName)
+                || MISTRAL_PROFILE.matches(modelName);
+    }
 
     public CodingPlan runPlanOnly(String task, String plannerModel, CancellationToken token) throws IOException {
-        if (context.languagePack() instanceof JavaLanguagePack javaPack && LIQUID_PROFILE.matches(plannerModel)) {
+        if (context.languagePack() instanceof JavaLanguagePack javaPack && usesStructuredAstPipeline(plannerModel)) {
             LiquidCodingPipeline pipeline = new LiquidCodingPipeline(
                     client, context, javaPack, tools, editTool, buildTestTool, printer);
             List<PlannedFileStep> steps = pipeline.routeOnly(task, plannerModel, token);
@@ -206,7 +216,7 @@ public final class DualModelOrchestrator {
             String coderModel,
             boolean sequentialSwap,
             CancellationToken token) throws IOException {
-        if (context.languagePack() instanceof JavaLanguagePack javaPack && LIQUID_PROFILE.matches(coderModel)) {
+        if (context.languagePack() instanceof JavaLanguagePack javaPack && usesStructuredAstPipeline(coderModel)) {
             LiquidCodingPipeline pipeline = new LiquidCodingPipeline(
                     client, context, javaPack, tools, editTool, buildTestTool, printer);
             return pipeline.execute(task, plannerModel, coderModel, sequentialSwap, token);

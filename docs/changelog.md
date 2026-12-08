@@ -2,6 +2,14 @@
 
 A concise running log of architectural changes, model presets, and local-inference findings as Andare evolves.
 
+## 2026-12-08 — AST/javac Splice Guardrails, `~/.andare/traces/` Diagnostics, `liquid-fast`/`liquid-big`, & `qwen` Presets
+- **Fixed duplicate-member / runaway repair bugs (`JavaAstSplicer` + `LiquidCodingPipeline`)**:
+  - Removed silent fallback from missing `REPLACE_SYMBOL` targets to `insertBeforeClassClose` (which previously appended duplicate constructors/methods when a model passed a class name).
+  - Added deterministic AST duplicate-type & duplicate-signature checks plus an in-memory JDK 21 `javac` type-check gate against `target/classes` before `[y/N]` approval, aborting invalid splices instead of writing broken code.
+  - Restricted Stage 4 compiler repairs strictly to files modified in Stage 3 so downstream test failures never mutate unrelated test files.
+- **Per-run diagnostic traces (`~/.andare/traces/<project>-<timestamp>.md`)**: Logs Stage 1 BM25 slice, Stage 2 routing JSON, Stage 3 splice JSON + AST/javac gate diagnostics, and Stage 4 verification output outside the target repo.
+- **New presets & unified 4-stage pipeline (`ModelPreset` + `QwenCoderProfile` + `DualModelOrchestrator`)**: Added `liquid-fast` (alias for `LFM3-1.7B`), `liquid-big` (`LFM2-2.6B`), `liquid-8b` (`LFM2.5-8B-A1B`), `qwen` (`qwen2.5-coder:3b`), and `qwen-7b` (`qwen2.5-coder:7b`), and enabled the 4-stage AST-splicing pipeline for Liquid, Qwen, and Ministral so models can be compared apples-to-apples via `/use <preset>`.
+
 ## 2026-12-07 — 4-Stage `LFM3-1.7B` Deterministic AST-Splicing Pipeline (8 GB M2 Default)
 - **Switched 8 GB singular default (`liquid`) to `LFM3-1.7B` (`ModelPreset` + `LiquidLocalProfile`)**: Configured `hf.co/LiquidAI/LFM3-1.7B-GGUF:Q4_K_M` (`~1.02 GiB`) as both Planner & Coder on `<= 10 GiB` Macs (`num_gpu=99` full Metal offload, `num_ctx=4096`, `temperature=0.1`, `num_predict=512`, 0s swap), retaining `liquid-1.2b` and `liquid-2.6b`.
 - **Grammar-constrained Ollama JSON turns with `think: false` (`OllamaModelClient.chatStructured`)**: Passes strict JSON Schema `format` + `"think": false` to `/api/chat` so `LFM3-1.7B` emits 100% valid JSON without spending token budget on forced thinking preambles or failing custom `<<<SEARCH` delimiters.
