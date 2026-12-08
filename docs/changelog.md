@@ -2,7 +2,8 @@
 
 A concise running log of architectural changes, model presets, and local-inference findings as Andare evolves.
 
-## 2026-12-08 — AST/javac Splice Guardrails, `~/.andare/traces/` Diagnostics, `liquid-fast`/`liquid-big`, & `qwen` Presets
+## 2026-12-08 — AST/javac Splice Guardrails, `~/.andare/traces/` Diagnostics, `liquid-fast`/`liquid-big`, & `qwen` Presets `[blog-topic]`
+- **Blog topic**: *"Why a Deterministic JDK 21 `JavacTask` AST Splicer + In-Memory Type-Check Gate Beats 1.7B–3B `SEARCH/REPLACE` on an 8 GB Mac"* — field comparison of `LFM3-1.7B`, `LFM2-2.6B`, `Qwen2.5-Coder-3B`, and `Ministral-3-3B-Instruct` inside the exact same grammar-constrained 4-stage AST pipeline (including catching a static-vs-instance bug in `< 50 ms` before `[y/N]`).
 - **Fixed duplicate-member / runaway repair bugs (`JavaAstSplicer` + `LiquidCodingPipeline`)**:
   - Removed silent fallback from missing `REPLACE_SYMBOL` targets to `insertBeforeClassClose` (which previously appended duplicate constructors/methods when a model passed a class name).
   - Added deterministic AST duplicate-type & duplicate-signature checks plus an in-memory JDK 21 `javac` type-check gate against `target/classes` before `[y/N]` approval, aborting invalid splices instead of writing broken code.
