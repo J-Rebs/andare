@@ -277,14 +277,15 @@ public final class AndareCli {
                         context.clearHistory();
                         printer.info("Cleared conversation history and pinned context.");
                     }
-                    case "/explain" -> {
+                    case "/explain", "/overview" -> {
                         if (!runtimeChecked) {
                             if (!ensureRuntimeAndModel(plannerModel)) {
                                 break;
                             }
                             runtimeChecked = true;
                         }
-                        explainer.explain(arg, plannerModel, CancellationToken.none());
+                        String target = "/overview".equals(cmd) && arg.isEmpty() ? "repo" : arg;
+                        explainer.explain(target, plannerModel, CancellationToken.none());
                     }
                     case "/plan" -> {
                         if (arg.isEmpty()) {
@@ -478,7 +479,8 @@ public final class AndareCli {
                   /symbol <Class[#method]>    Inspect and pin a class or method with line numbers
                   /file <path> [start-end]    Inspect and pin a file slice
                   /log <path> [ERROR|WARN]    Analyze a log/stack trace and pin resolved source frames
-                  /explain [target]           Helper Mode: walkthrough + Java concepts + next steps (read-only)
+                  /explain [target|repo]      Helper Mode: explain a class/method or the whole AST repo map
+                  /overview                   Explain repo architecture & Class#method anchors for better /code prompts
                   /helper [on|off]            Toggle Helper / Mentor Mode
                   /plan <task>                Run Planner only without editing files
                   /code <task>                Run Planner -> Coder -> [y/N] diff edits -> [y/N] tests

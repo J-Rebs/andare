@@ -108,4 +108,52 @@ class CodeExplainerTest {
         assertTrue(userPacket.contains("TaxServiceTest.java"));
         assertTrue(userPacket.contains("Checkout.java"));
     }
+
+    @Test
+    void explainsWholeRepoUsingAstMapAndPromptingGuide(@TempDir Path root) throws IOException {
+        Path mainPkg = root.resolve("src/main/java/com/acme");
+        Files.createDirectories(mainPkg);
+        Files.writeString(mainPkg.resolve("ChatCli.java"), """
+                package com.acme;
+                public class ChatCli {
+                    public void handleCommand(String cmd) {}
+                }
+                """);
+
+        WorkspaceGuard guard = new WorkspaceGuard(root);
+        JavaLanguagePack java = new JavaLanguagePack();
+        SessionContext ctx = new SessionContext(guard, java, new UndoHistory());
+        ToolRegistry registry = new ToolRegistry();
+        List<ChatMessage> captured = new ArrayList<>();
+
+        ModelClient fakeClient = new ModelClient() {
+            @Override public String providerName() { return "fake"; }
+            @Override public String endpoint() { return "http://localhost"; }
+            @Override public String connectionHint() { return ""; }
+            @Override public boolean supportsPull() { return false; }
+            @Override public boolean isServerReachable() { return true; }
+            @Override public List<String> listModels() { return List.of("ministral"); }
+            @Override public boolean isModelAvailable(String m) { return true; }
+            @Override public void pullModel(String m, Consumer<PullProgress> c) {}
+            @Override public String chat(String m, List<ChatMessage> msgs, Consumer<String> tc) { return ""; }
+
+            @Override
+            public ChatTurnResult chatWithTools(
+                    String m, List<ChatMessage> msgs, List<ToolDefinition> defs,
+                    Consumer<String> tc, CancellationToken tok) {
+                captured.addAll(msgs);
+                return new ChatTurnResult("## Architecture\nUse ChatCli#handleCommand.", List.of(), ChatMetrics.empty());
+            }
+        };
+
+        TerminalPrinter printer = new TerminalPrinter(new PrintWriter(new StringWriter()), false);
+        CodeExplainer explainer = new CodeExplainer(fakeClient, ctx, registry, printer);
+        String reply = explainer.explain("", "ministral", CancellationToken.none());
+
+        assertTrue(reply.contains("ChatCli#handleCommand"));
+        assertTrue(captured.get(0).content().contains("Prompting Cheat-Sheet"));
+        String userPacket = captured.get(captured.size() - 1).content();
+        assertTrue(userPacket.contains("Deterministic AST Repo Map"));
+        assertTrue(userPacket.contains("handleCommand(String cmd) -> void"));
+    }
 }

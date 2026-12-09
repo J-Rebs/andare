@@ -87,7 +87,8 @@ Switch both Planner & Coder anytime with `/use ministral` (or `/use liquid`), or
 | `/symbol <Class[#method]>` | Read and pin a class or method with exact line numbers |
 | `/file <path> [start-end]` | Read and pin a file slice |
 | `/log <path> [ERROR\|WARN]` | Parse stack traces / compiler errors and resolve workspace files |
-| `/explain [target]` | Helper Mode walkthrough (Role, Walkthrough, Java Concepts, Watch-outs, Try It Yourself) |
+| `/explain [target\|repo]` | Helper Mode walkthrough (`Class#method`, or whole-repo AST architecture + prompting guide) |
+| `/overview` | Explain repo architecture & exact `Class#method` anchors to write better `/code` prompts |
 | `/helper [on\|off]` | Toggle Helper / Mentor Mode |
 | `/plan <task>` | Run the Planner model only (no file edits) |
 | `/code <task>` | Run Planner -> Coder -> `[y/N]` unified diff -> `[y/N]` build/test verification |

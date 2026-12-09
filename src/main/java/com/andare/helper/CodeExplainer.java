@@ -50,6 +50,18 @@ public final class CodeExplainer {
             5. **Try It Yourself** — 2-3 small, concrete exercises or next steps for the user to try coding.
             """;
 
+    private static final String REPO_GUIDE_SYSTEM_PROMPT = """
+            You are Andare in Helper / Repo-Guide Mode.
+            You are given a deterministic JDK 21 AST Repo Map (hub classes sorted first by `used_by`
+            and PageRank centrality, with exact method signatures and `calls:` edges) plus project structure.
+            Stay strictly grounded in the provided AST map — NEVER invent classes or methods not shown.
+
+            Explain the repository so the user knows exactly how to prompt Andare to add new features:
+            1. **Architecture & Hub Classes** — entrypoints, CLI/REPL loop, and core state/memory owners.
+            2. **Extension Points (Exact Anchors)** — exact `Class#method` names and interfaces where new commands, tools, or flags belong.
+            3. **Prompting Cheat-Sheet for `/code`** — 3 concrete example prompts naming exact classes/methods from this AST map that the user can copy or adapt.
+            """;
+
     private final ModelClient client;
     private final SessionContext context;
     private final ToolRegistry tools;
@@ -72,27 +84,66 @@ public final class CodeExplainer {
             String modelName,
             CancellationToken token) throws IOException {
         String raw = targetOrQuestion == null ? "" : targetOrQuestion.trim();
+        boolean explicitOverview = isRepoOverviewKeyword(raw);
         if (raw.isEmpty()) {
             raw = context.lastFocusedTarget();
-        }
-        if (raw.isEmpty()) {
-            String hint = "Specify a class, method (Class#method), or file path to explain. Example: /explain Main or /explain ChatCli#handleUserMessage";
-            printer.warn(hint);
-            return hint;
+            if (raw.isEmpty()) {
+                explicitOverview = true;
+            }
         }
 
-        printer.phaseBanner("HELPER", modelName);
+        if (explicitOverview) {
+            return explainWithSystemAndPacket(
+                    "repo",
+                    REPO_GUIDE_SYSTEM_PROMPT,
+                    buildRepoOverviewPacket(raw),
+                    modelName,
+                    List.of(),
+                    false,
+                    token);
+        }
+
         String studyPacket = buildStudyPacket(raw);
+        // If user asked a general repo question (no matching symbol/file resolved), include the AST repo map + guide prompt
+        boolean isGeneralQuestion = !studyPacket.contains("Target Source:") && raw.contains(" ");
+        if (isGeneralQuestion) {
+            return explainWithSystemAndPacket(
+                    raw,
+                    REPO_GUIDE_SYSTEM_PROMPT,
+                    buildRepoOverviewPacket(raw),
+                    modelName,
+                    List.of(),
+                    false,
+                    token);
+        }
+
+        return explainWithSystemAndPacket(
+                raw,
+                MENTOR_SYSTEM_PROMPT,
+                studyPacket,
+                modelName,
+                tools.definitions(false),
+                true,
+                token);
+    }
+
+    private String explainWithSystemAndPacket(
+            String focusLabel,
+            String systemPrompt,
+            String userPacket,
+            String modelName,
+            List<com.andare.model.ToolDefinition> toolDefs,
+            boolean recordFocus,
+            CancellationToken token) throws IOException {
+        printer.phaseBanner("HELPER", modelName);
 
         List<ChatMessage> messages = new ArrayList<>();
-        messages.add(ChatMessage.of(ChatMessage.Role.SYSTEM, MENTOR_SYSTEM_PROMPT));
+        messages.add(ChatMessage.of(ChatMessage.Role.SYSTEM, systemPrompt));
         for (ChatMessage turn : context.recentTurns()) {
             messages.add(turn);
         }
-        messages.add(ChatMessage.of(ChatMessage.Role.USER, studyPacket));
+        messages.add(ChatMessage.of(ChatMessage.Role.USER, userPacket));
 
-        // Helper Mode strictly forbids write/exec tools (only read-only schemas if needed, or grounded packet directly).
-        List<com.andare.model.ToolDefinition> readOnlyOnly = tools.definitions(false);
         AtomicBoolean streamed = new AtomicBoolean(false);
         InferenceObserver loadObserver = new InferenceObserver() {
             private boolean announcedColdLoad = false;
@@ -117,7 +168,7 @@ public final class CodeExplainer {
                 .chatWithTools(
                         modelName,
                         messages,
-                        readOnlyOnly,
+                        toolDefs,
                         piece -> {
                             if (!piece.isEmpty()) {
                                 streamed.set(true);
@@ -144,10 +195,42 @@ public final class CodeExplainer {
                     metrics.outputTokens(),
                     metrics.outputTokensPerSecond()));
         }
-        context.setLastFocusedTarget(raw);
-        context.addTurn(ChatMessage.Role.USER, "Explain: " + raw);
+        if (recordFocus) {
+            context.setLastFocusedTarget(focusLabel);
+        }
+        context.addTurn(ChatMessage.Role.USER, "Explain: " + focusLabel);
         context.addTurn(ChatMessage.Role.ASSISTANT, reply);
         return reply;
+    }
+
+    public String buildRepoOverviewPacket(String question) throws IOException {
+        ProjectStructure structure = context.structure();
+        String astMap = context.languagePack().buildDenseRepoMap(context.guard().root(), 4500);
+        StringBuilder packet = new StringBuilder();
+        if (question != null && !question.isBlank() && !isRepoOverviewKeyword(question)) {
+            packet.append("User Question: ").append(question.trim()).append("\n\n");
+        } else {
+            packet.append("Goal: Summarize this repository's architecture, extension points, and exact Class#method targets so the user can write effective /code prompts.\n\n");
+        }
+        packet.append("Deterministic AST Repo Map (hub classes ranked first):\n")
+                .append(astMap)
+                .append("\n\nProject Summary:\n")
+                .append(structure.toCompactSummary(1000));
+        return packet.toString();
+    }
+
+    private static boolean isRepoOverviewKeyword(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return false;
+        }
+        String norm = raw.trim().toLowerCase(Locale.ROOT);
+        return "repo".equals(norm)
+                || "overview".equals(norm)
+                || "all".equals(norm)
+                || "architecture".equals(norm)
+                || "this repo".equals(norm)
+                || "explain repo".equals(norm)
+                || "explain this repo".equals(norm);
     }
 
     public String buildStudyPacket(String targetOrQuestion) throws IOException {

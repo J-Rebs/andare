@@ -2,6 +2,9 @@
 
 A concise running log of architectural changes, model presets, and local-inference findings as Andare evolves.
 
+## 2026-12-09 — AST-Backed Whole-Repo `/explain` & `/overview` Prompting Guide
+- **Whole-repo onboarding (`CodeExplainer` + `AndareCli`)**: Running `/explain` (with no target), `/explain repo`, `--explain repo`, or `/overview` now feeds the deterministic JDK 21 AST Repo Map into `ministral` with a dedicated Repo-Guide prompt that summarizes hub classes, extension points, and 3 copy-ready `/code` example prompts naming exact `Class#method` targets.
+
 ## 2026-12-08 — AST/javac Splice Guardrails, `~/.andare/traces/` Diagnostics, `liquid-fast`/`liquid-big`, & `qwen` Presets `[blog-topic]`
 - **Blog topic**: *"Why a Deterministic JDK 21 `JavacTask` AST Splicer + In-Memory Type-Check Gate Beats 1.7B–3B `SEARCH/REPLACE` on an 8 GB Mac"* — field comparison of `LFM3-1.7B`, `LFM2-2.6B`, `Qwen2.5-Coder-3B`, and `Ministral-3-3B-Instruct` inside the exact same grammar-constrained 4-stage AST pipeline (including catching a static-vs-instance bug in `< 50 ms` before `[y/N]`).
 - **Fixed duplicate-member / runaway repair bugs (`JavaAstSplicer` + `LiquidCodingPipeline`)**:
