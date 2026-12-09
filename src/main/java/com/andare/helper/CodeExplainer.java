@@ -59,7 +59,7 @@ public final class CodeExplainer {
             Explain the repository so the user knows exactly how to prompt Andare to add new features:
             1. **Architecture & Hub Classes** — entrypoints, CLI/REPL loop, and core state/memory owners.
             2. **Extension Points (Exact Anchors)** — exact `Class#method` names and interfaces where new commands, tools, or flags belong.
-            3. **Prompting Cheat-Sheet for `/code`** — 3 concrete example prompts naming exact classes/methods from this AST map that the user can copy or adapt.
+            3. **Prompting Cheat-Sheet for `/code`** — 3 concrete plain-English `/code <task>` prompts naming exact `Class#method` targets from this AST map (do NOT write raw Java code inside `/code` prompts).
             """;
 
     private final ModelClient client;
@@ -205,14 +205,18 @@ public final class CodeExplainer {
 
     public String buildRepoOverviewPacket(String question) throws IOException {
         ProjectStructure structure = context.structure();
-        String astMap = context.languagePack().buildDenseRepoMap(context.guard().root(), 4500);
+        Path root = context.guard().root();
+        boolean hasQuestion = question != null && !question.isBlank() && !isRepoOverviewKeyword(question);
+        String astMap = hasQuestion
+                ? context.languagePack().buildBm25RepoSlice(root, question.trim(), 10, 4200)
+                : context.languagePack().buildBm25RepoSlice(root, "Main Cli REPL command handler entrypoint", 10, 4200);
         StringBuilder packet = new StringBuilder();
-        if (question != null && !question.isBlank() && !isRepoOverviewKeyword(question)) {
+        if (hasQuestion) {
             packet.append("User Question: ").append(question.trim()).append("\n\n");
         } else {
             packet.append("Goal: Summarize this repository's architecture, extension points, and exact Class#method targets so the user can write effective /code prompts.\n\n");
         }
-        packet.append("Deterministic AST Repo Map (hub classes ranked first):\n")
+        packet.append("Deterministic AST Repo Map (relevant & hub classes):\n")
                 .append(astMap)
                 .append("\n\nProject Summary:\n")
                 .append(structure.toCompactSummary(1000));
