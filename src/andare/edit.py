@@ -164,9 +164,8 @@ def generate_code(
                     "- Keep the edit completely self-contained: use existing fields/streams visible in the snippet "
                     "(e.g. `out.println(...)` directly) and standard library calls; NEVER call undefined helper methods.\n"
                     "- Match surrounding syntax exactly (e.g. inside an arrow switch, use `case \"/foo\" -> { ... }`).\n"
-                    '- If drawing ASCII art, use 3-6 short out.println("...") lines (<= 32 chars wide) '
-                    "with plain printable ASCII (* + - = / | ^ o ( )); NEVER put raw backslashes "
-                    "(like \\ ) inside strings or text blocks (avoid backslashes completely or escape as \\\\)."
+                    '- If drawing ASCII art, use 3-6 short out.println("...") calls (do NOT use triple-quoted text blocks), '
+                    "<= 32 chars wide, using only letters, spaces, and *, +, -, =, |, /, ^, o, (, )."
                 ),
             },
             {
@@ -212,9 +211,9 @@ def repair_code(
             {
                 "role": "system",
                 "content": (
-                    "Fix the compiler error(s) and output ONLY the corrected code inside a single ``` fence.\n"
+                    "Rewrite the snippet to fix every error above and output ONLY the corrected code inside a single ``` fence.\n"
                     "Emit ONLY the new lines for the placement below, completely self-contained, without calling undefined methods.\n"
-                    "If javac reports 'illegal escape character', remove backslashes from ASCII art strings or escape them as \\\\."
+                    '(For Java string/escape errors, use simple out.println("...") lines with only letters, spaces, and *, +, -, =, |, /, ^, o, (, ) — no triple-quoted blocks.)'
                 ),
             },
             {
@@ -230,7 +229,7 @@ def repair_code(
         ],
         format_schema=None,
         max_tokens=512,
-        temperature=0.1,
+        temperature=0.35,
     )
     if res.prompt_tokens or res.output_tokens:
         log(f"[repair: prompt {res.prompt_tokens} tok -> {res.output_tokens} tok @ {res.tok_per_sec:.1f} tok/s]")

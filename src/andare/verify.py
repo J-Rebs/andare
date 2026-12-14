@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import difflib
+import os
 import subprocess
 from pathlib import Path
 
@@ -95,6 +96,7 @@ def verify_candidate(
     if not verify_cmd:
         return True, []
 
+    orig_stat = target_path.stat()
     target_path.write_text(candidate_text, encoding="utf-8")
     try:
         proc = subprocess.run(
@@ -112,6 +114,7 @@ def verify_candidate(
         return False, ["Verification timed out after 180s."]
     finally:
         target_path.write_text(original_text, encoding="utf-8")
+        os.utime(target_path, ns=(orig_stat.st_atime_ns, orig_stat.st_mtime_ns))
 
 
 def format_unified_diff(rel_path: str, original_text: str, candidate_text: str) -> str:

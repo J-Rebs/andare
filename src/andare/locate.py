@@ -144,8 +144,16 @@ def _pick_chunk(
 ) -> tuple[int, int]:
     if len(file.chunks) == 1:
         return file.chunks[0].start_line, file.chunks[0].end_line
+    text = file.path.read_text(encoding="utf-8", errors="replace").replace("\r\n", "\n")
+    lines = text.split("\n")
+    if lines and lines[-1] == "":
+        lines = lines[:-1]
     ranges = [f"L{c.start_line}-L{c.end_line}" for c in file.chunks]
-    bullets = [f"- L{c.start_line}-L{c.end_line}: {c.summary}" for c in file.chunks]
+    bullets = []
+    for c in file.chunks:
+        headers = extract_headers(lines, c.start_line, c.end_line, limit=16)
+        method_tag = f"[methods: {'; '.join(headers)}] " if headers else ""
+        bullets.append(f"- L{c.start_line}-L{c.end_line}: {method_tag}{c.summary}")
     res = client.chat(
         locator_model,
         [

@@ -24,7 +24,12 @@ class FakeClient:
 
 
 def _large_chat_cli_source(helper_count: int = 310) -> str:
-    helpers = "".join(f"    private void helper{i}() {{ }}\n" for i in range(1, helper_count + 1))
+    head = min(helper_count, 190)
+    tail_lines = max(0, helper_count - head)
+    helpers = "".join(f"    private void helper{i}() {{ }}\n" for i in range(1, head + 1))
+    if tail_lines:
+        padding = "".join(f"        // comment line {j}\n" for j in range(1, tail_lines))
+        helpers += f"    private void setupSession() {{\n{padding}    }}\n"
     return (
         "package com.acme;\n"
         "public class ChatCli {\n"
@@ -122,7 +127,9 @@ class PipelineTests(unittest.TestCase):
             self.assertEqual(win.rel_path, "src/main/java/com/acme/ChatCli.java")
             self.assertGreater(win.start_line, 180)
             self.assertLessEqual(win.end_line - win.start_line + 1, 75)
-            # Confirm zoom-window prompt contains compact headers + cues, not 200 raw numbered lines
+            # Confirm pick-chunk includes deterministic [methods: ...] and zoom-window uses Sub-windows
+            self.assertIn("[methods:", seen_prompts[-2])
+            self.assertIn("handleCommand(", seen_prompts[-2])
             self.assertIn("Sub-windows:", seen_prompts[-1])
             self.assertNotIn("helper185()", seen_prompts[-1])
 
@@ -181,17 +188,20 @@ class PipelineTests(unittest.TestCase):
 
             cmd = detect_verify_command(root, "app.py")
             self.assertEqual(cmd, ["python3", "-m", "py_compile", "app.py"])
+            orig_mtime_ns = target.stat().st_mtime_ns
             ok, errs = verify_candidate(root, target, original, bad_candidate, cmd)
             self.assertFalse(ok)
             self.assertTrue(errs)
-            # Atomic restore must leave original untouched after failed verification
+            # Atomic restore must leave original untouched (including mtime) after failed verification
             self.assertEqual(target.read_text(encoding="utf-8"), original)
+            self.assertEqual(target.stat().st_mtime_ns, orig_mtime_ns)
 
             fixed_code = repair_code("Add /delight", win, lines, anchor, bad_code, errs, client, "coder", trace, log=lambda _: None)
             good_candidate = apply_edit(original, anchor, fixed_code)
             ok2, errs2 = verify_candidate(root, target, original, good_candidate, cmd)
             self.assertTrue(ok2, errs2)
             self.assertEqual(target.read_text(encoding="utf-8"), original)
+            self.assertEqual(target.stat().st_mtime_ns, orig_mtime_ns)
             diff = format_unified_diff("app.py", original, good_candidate)
             self.assertIn('+    elif cmd == "/delight":', diff)
 
