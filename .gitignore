@@ -1,7 +1,6 @@
-target/
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
 .andare/
-.idea/
-*.iml
 .DS_Store
-*.class
-*.log

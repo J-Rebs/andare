@@ -1,0 +1,200 @@
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+from andare.edit import EditAnchor, apply_edit, extract_fenced_code, generate_code, pick_anchor, repair_code
+from andare.index import build_or_load_index, extract_cues, extract_headers, format_cue_suffix
+from andare.locate import locate_target
+from andare.ollama import ChatResult, strip_thinking
+from andare.verify import detect_verify_command, format_unified_diff, verify_candidate
+
+
+class FakeClient:
+    def __init__(self, responders):
+        self.responders = responders
+        self.calls = []
+
+    def chat(self, model, messages, *, format_schema=None, max_tokens=512, temperature=0.1):
+        idx = len(self.calls)
+        self.calls.append((model, messages, format_schema))
+        content = self.responders(idx, model, messages, format_schema)
+        return ChatResult(content=content, prompt_tokens=10, output_tokens=5, tok_per_sec=20.0)
+
+
+def _large_chat_cli_source(helper_count: int = 310) -> str:
+    helpers = "".join(f"    private void helper{i}() {{ }}\n" for i in range(1, helper_count + 1))
+    return (
+        "package com.acme;\n"
+        "public class ChatCli {\n"
+        + helpers
+        + '    private boolean handleCommand(String command) {\n'
+        + '        switch (command) {\n'
+        + '            case "/help" -> System.out.println("help");\n'
+        + '            case "/clear" -> System.out.println("clear");\n'
+        + '            default -> System.out.println("unknown");\n'
+        + '        }\n'
+        + '        return true;\n'
+        + '    }\n'
+        + '}\n'
+    )
+
+
+class PipelineTests(unittest.TestCase):
+    def test_extract_cues_and_headers(self):
+        lines = [
+            "    private boolean handleCommand(String command) {",
+            "        if (command.isEmpty()) {",
+            "        switch (command) {",
+            '            case "/help" -> printHelp();',
+            '            case "/clear", "/cls" -> clear();',
+            "        }",
+        ]
+        has_sw, cmds = extract_cues(lines, 1, len(lines))
+        self.assertTrue(has_sw)
+        self.assertEqual(cmds, ["/help", "/clear", "/cls"])
+        self.assertEqual(format_cue_suffix(has_sw, cmds), " [switch; commands: /help, /clear, /cls]")
+
+        headers = extract_headers(lines, 1, len(lines))
+        self.assertEqual(headers, ["private boolean handleCommand(String command) {"])
+
+    def test_index_caches_by_mtime(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "repo"
+            cache = Path(tmp) / "cache"
+            pkg = root / "src" / "main" / "java" / "com" / "acme"
+            pkg.mkdir(parents=True)
+            cli_path = pkg / "ChatCli.java"
+            cli_path.write_text(_large_chat_cli_source(250), encoding="utf-8")
+
+            def respond(idx, model, messages, schema):
+                if idx == 0:
+                    return json.dumps({"summary": "ChatCli helpers."})
+                if idx == 1:
+                    return json.dumps({"summary": "handleCommand switch."})
+                return json.dumps({"summary": "Interactive ChatCli with handleCommand."})
+
+            cold_client = FakeClient(respond)
+            indexed = build_or_load_index(root, cold_client, "scout", cache_base=cache, log=lambda _: None)
+            self.assertEqual(len(indexed), 1)
+            self.assertEqual(len(cold_client.calls), 3)
+            self.assertIn("[switch; commands: /help, /clear]", indexed[0].file_summary)
+            self.assertTrue((cache / "repo" / "repo-index.txt").is_file())
+
+            warm_client = FakeClient(lambda *a: json.dumps({"summary": "never"}))
+            warm_logs = []
+            warm_indexed = build_or_load_index(root, warm_client, "scout", cache_base=cache, log=warm_logs.append)
+            self.assertEqual(len(warm_client.calls), 0)
+            self.assertEqual(warm_indexed[0].file_summary, indexed[0].file_summary)
+            self.assertTrue(any("CACHE HIT" in m for m in warm_logs))
+
+    def test_locate_enum_zoom_hits_target_window(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "repo"
+            cache = Path(tmp) / "cache"
+            pkg = root / "src" / "main" / "java" / "com" / "acme"
+            other = root / "src" / "main" / "java" / "com" / "other"
+            pkg.mkdir(parents=True)
+            other.mkdir(parents=True)
+            (pkg / "ChatCli.java").write_text(_large_chat_cli_source(260), encoding="utf-8")
+            for i in range(10):
+                (other / f"Util{i}.java").write_text(f"public class Util{i} {{ }}\n", encoding="utf-8")
+
+            scout = FakeClient(lambda *a: json.dumps({"summary": "Class file."}))
+            indexed = build_or_load_index(root, scout, "scout", cache_base=cache, log=lambda _: None)
+
+            seen_prompts = []
+
+            def loc_respond(idx, model, messages, schema):
+                seen_prompts.append(messages[1]["content"])
+                if "directory" in schema["properties"]:
+                    return json.dumps({"directory": "src/main/java/com/acme"})
+                if "targetFile" in schema["properties"]:
+                    return json.dumps({"targetFile": "src/main/java/com/acme/ChatCli.java"})
+                # Both pick-chunk and zoom-window use chunkRange; pick last option (contains handleCommand)
+                ranges = schema["properties"]["chunkRange"]["enum"]
+                return json.dumps({"chunkRange": ranges[-1]})
+
+            locator = FakeClient(loc_respond)
+            trace = []
+            win = locate_target("Add a /delight slash command", indexed, locator, "locator", trace, log=lambda _: None)
+            self.assertEqual(win.rel_path, "src/main/java/com/acme/ChatCli.java")
+            self.assertGreater(win.start_line, 180)
+            self.assertLessEqual(win.end_line - win.start_line + 1, 75)
+            # Confirm zoom-window prompt contains compact headers + cues, not 200 raw numbered lines
+            self.assertIn("Sub-windows:", seen_prompts[-1])
+            self.assertNotIn("helper185()", seen_prompts[-1])
+
+    def test_apply_edit_insert_after_before_and_dedupe(self):
+        self.assertEqual(strip_thinking("<think>foo</think>\nhi"), "hi")
+        self.assertEqual(strip_thinking("[THINK]hmm\n[/THINK]bar"), "bar")
+        self.assertEqual(strip_thinking("abc<think>unclosed"), "abc")
+
+        raw_fence = "<think>ok</think>\n```java\n            case \"/hi\" -> out.println(\"hi\");\n```\n"
+        self.assertEqual(extract_fenced_code(raw_fence), '            case "/hi" -> out.println("hi");')
+
+        src = (
+            "switch (command) {\n"
+            '    case "/help" -> help();\n'
+            '    default -> unknown();\n'
+            "}\n"
+        )
+        # Echoed anchor line should be deduplicated automatically on INSERT_AFTER
+        echoed_after = 'switch (command) {\n    case "/delight" -> out.println("*(^o^)*");'
+        after = apply_edit(src, EditAnchor("INSERT_AFTER", 1, 1), echoed_after)
+        self.assertIn('switch (command) {\n    case "/delight" -> out.println("*(^o^)*");\n    case "/help"', after)
+
+        # Anchor indentation and existing lines preserved on INSERT_BEFORE
+        before_code = '    case "/bye" -> bye();'
+        before = apply_edit(after, EditAnchor("INSERT_BEFORE", 4, 4), before_code)
+        self.assertIn('    case "/bye" -> bye();\n    default -> unknown();\n', before)
+        self.assertTrue(before.endswith("\n"))
+
+    def test_verify_candidate_restores_original_and_repair_succeeds(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "pyproj"
+            root.mkdir()
+            target = root / "app.py"
+            original = 'def run(cmd):\n    if cmd == "/help":\n        print("help")\n'
+            target.write_text(original, encoding="utf-8")
+
+            from andare.locate import TargetWindow
+
+            win = TargetWindow("app.py", target, 1, 3)
+            lines = original.splitlines()
+
+            def coder_respond(idx, model, messages, schema):
+                if idx == 0:
+                    return json.dumps({"action": "INSERT_AFTER", "startLine": 3, "endLine": 3})
+                if idx == 1:
+                    # Invalid Python syntax on first attempt
+                    return '```python\n    elif cmd == "/delight"\n        print("*(^o^)*")\n```'
+                # Valid Python on repair attempt
+                return '```python\n    elif cmd == "/delight":\n        print("*(^o^)*")\n```'
+
+            client = FakeClient(coder_respond)
+            trace = []
+            anchor = pick_anchor("Add /delight", win, lines, client, "coder", trace, log=lambda _: None)
+            bad_code = generate_code("Add /delight", win, lines, anchor, client, "coder", trace, log=lambda _: None)
+            bad_candidate = apply_edit(original, anchor, bad_code)
+
+            cmd = detect_verify_command(root, "app.py")
+            self.assertEqual(cmd, ["python3", "-m", "py_compile", "app.py"])
+            ok, errs = verify_candidate(root, target, original, bad_candidate, cmd)
+            self.assertFalse(ok)
+            self.assertTrue(errs)
+            # Atomic restore must leave original untouched after failed verification
+            self.assertEqual(target.read_text(encoding="utf-8"), original)
+
+            fixed_code = repair_code("Add /delight", win, lines, anchor, bad_code, errs, client, "coder", trace, log=lambda _: None)
+            good_candidate = apply_edit(original, anchor, fixed_code)
+            ok2, errs2 = verify_candidate(root, target, original, good_candidate, cmd)
+            self.assertTrue(ok2, errs2)
+            self.assertEqual(target.read_text(encoding="utf-8"), original)
+            diff = format_unified_diff("app.py", original, good_candidate)
+            self.assertIn('+    elif cmd == "/delight":', diff)
+
+
+if __name__ == "__main__":
+    unittest.main()
