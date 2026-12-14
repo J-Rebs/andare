@@ -111,3 +111,112 @@ A chronological benchmark log tracking local model accuracy, latency, token thro
 1. **Deterministic beats local-LLM guessing for structure & commands:** `andare_outline` + `andare_read_symbol` + `andare_run` delivered **90.6% cumulative remote token reduction** in **`24.7 ms` of tool overhead** (excluding Swift compilation), with zero 3B misrouting risk.
 2. **Short command threshold matters:** When a command outputs `<= 40` lines and `<= 2,500` chars (like `scripts/build.sh --test`'s `11` lines), `andare_run`'s JSON wrapper adds ~`35` tokens (`-35.2%`). Real savings kick in on verbose >40-line diffs, test logs, and compiler traces (**85.4%+**).
 
+---
+
+## 2026-12-14 — Real-World Efficient Mode + Andare MCP Audit on Ecco Chat Retention Feature `[blog-topic]`
+
+- **Task audited**: Implementing 30-chat retention cap, old-chat deletion UI/bulk cleanup, and unit test #11 in `/Users/joe/Documents/projects/ecco` (`6` files edited, `+27,430` net chars added across `ConversationStore.swift`, `AppViewModel.swift`, `MainWindowView.swift`, `ChatView.swift`, `SettingsView.swift`, `EccoTests/main.swift`), running `./scripts/build.sh --test`, and rebuilding `dist/Ecco.app` via `./scripts/bundle_app.sh`.
+- **Configuration**: `efficient-mode` plugin enabled (`strictHooks: true`, `largeFileLineThreshold: 250`, `compactStepThresholds: [45, 75, 110]`), `andare` MCP server (`andare_outline`, `andare_read_symbol`, `andare_run`).
+- **Data source**: Full API + tool payload audit of `transcript_full.jsonl` (conversation `3d3dba7b-10d2-48b6-b317-c97a2586b2cb`, steps `0–72`, excluding subsequent meta-analysis steps `73+`), with exact pre-session file sizes reconstructed via `current_disk_chars - exact_edit_delta` and cross-checked against pre-edit `andare_outline` line counts (step `7`). Token conversions from character counts use `chars / 4`; model input/cache/output counts are exact API telemetry.
+
+### Session-Level API Token Telemetry (Steps `0–72`)
+
+| Phase / Event | Models / Turns | Uncached Input | Cache Read | Output | Peak / Context Trajectory & Notes |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **Pre-compact feature build + Q&A** (steps `0–61`) | `15` turns (`10` `gemini-4-neon-high`, `5` `gemini-4-hydrogen-high`) | `157,842` | `619,072` | `31,119` | `776,914` total input processed; peak context `83,080` tok at step `61` |
+| **`/compact` impact** (`PreInvocation` nudge at step `57`; `/compact` at step `62`) | Step `61` -> Step `65` | — | — | — | Active context dropped `83,080` -> `17,174` tok (**`-79.3%`**, **`-65,906` tok/turn**) |
+| **Post-compact bundle rebuild** (steps `64–72`) | `4` turns (`1` `gemini-4-neon-high`, `3` `gemini-4-hydrogen-high`) | `40,079` | `32,397` | `1,174` | `72,476` total input processed vs `~332,000+` projected without `/compact` |
+| **`PreToolUse` hard redirects** | `0` redirects | `0` | `0` | `0` | All tool routing happened voluntarily from the `PreInvocation` playbook |
+
+### Exact Per-File `andare_read_symbol` vs. Pre-Session Full File Size (`12` Inspected Files, `18` Calls)
+
+| File | Lines Read / Pre-Session | Calls | `andare_read_symbol` JSON | Pre-Session Full File | Net Chars Saved | Notes |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| `Sources/EccoApp/ChatView.swift` | `115 / 532L` | `1` | `5,733` | `21,752` | **`+16,019` (`+73.6%`)** | Partial win |
+| `Sources/EccoTests/main.swift` | `238 / 412L` | `3` | `13,586` | `22,375` | **`+8,789` (`+39.3%`)** | Partial win |
+| `Sources/EccoCore/Models.swift` | `69 / 308L` | `1` | `2,599` | `9,830` | **`+7,231` (`+73.6%`)** | Partial win |
+| `Sources/EccoApp/WelcomeView.swift` | `118 / 295L` | `1` | `6,779` | `12,774` | **`+5,995` (`+46.9%`)** | Partial win |
+| `Sources/EccoApp/AppViewModel.swift` | `416 / 500L` | `5` | `19,868` | `19,034` | `-834` (`-4.4%`) | Over-chunked `83%` read |
+| `scripts/bundle_app.sh` | `120 / 135L` | `1` | `4,909` | `4,214` | `-695` (`-16.5%`) | Near-full small file |
+| `Sources/EccoApp/SettingsView.swift` | `115 / 115L` | `1` | `6,352` | `5,285` | `-1,067` (`-20.2%`) | Full small file |
+| `Sources/EccoApp/MainWindowView.swift` | `93 / 93L` | `1` | `4,038` | `3,152` | `-886` (`-28.1%`) | Full small file |
+| `Sources/EccoCore/ConversationStore.swift` | `82 / 82L` | `1` | `3,639` | `2,845` | `-794` (`-27.9%`) | Full small file |
+| `scripts/build.sh` | `50 / 50L` | `1` | `1,870` | `1,256` | `-614` (`-48.9%`) | Full small file |
+| `Sources/EccoApp/EccoApp.swift` | `49 / 49L` | `1` | `1,891` | `1,344` | `-547` (`-40.7%`) | Full small file |
+| `Package.swift` | `30 / 30L` | `1` | `1,174` | `750` | `-424` (`-56.5%`) | Full small file |
+| **Subtotal: `4` true partial large-file reads (`>250L`)** | `540 / 1,547L` | `6` | **`28,697`** | **`66,731`** | **`+38,034` (`+57.0%`, `~9,509` tok)** | Strong savings on `>250L` files |
+| **Subtotal: `7` small/full reads (`<=135L`)** | `539 / 554L` | `7` | `23,873` | `18,846` | `-5,027` (`-26.7%`) | JSON/line-number framing tax |
+| **Subtotal: `1` over-chunked large file (`AppViewModel.swift`)** | `416 / 500L` | `5` | `19,868` | `19,034` | `-834` (`-4.4%`) | Cumulative framing on `5` calls |
+| **Total (`12` inspected files)** | `1,495 / 2,601L` | `18` | **`72,438`** | **`104,611`** | **`+32,173` (`+30.8%`, `~8,043` tok)** | `14` other repo files (`131,041` chars) skipped via `andare_outline` (out of `235,652` pre-session repo chars / `5,577L`) |
+
+### Complete Overhead & Net Context Ledger (Steps `0–72`)
+
+| Item / Mechanism | Impact (Chars) | Est. Tokens (`chars / 4`) | Avoidable? / Notes |
+| :--- | :--- | :--- | :--- |
+| **Direct read savings (`12` inspected files)** | **`+32,173`** | **`+8,043`** | `andare_read_symbol` vs pre-session full-file reads |
+| `PreInvocation` playbook injection (step `1`) | `-1,731` | `-433` | Required once per session |
+| `read_file` on `SKILL.md` (step `4`) | `-3,892` | `-973` | **Avoidable** — redundant with step `1` hook injection |
+| `andare_outline` call #1 (step `5`, `25` files, `includeTests: false`) | `-6,754` | `-1,689` | Repo structure scan (`0` LLM tokens) |
+| `andare_outline` call #2 (step `7`, `26` files, `includeTests: true`) | `-6,877` | `-1,719` | **Avoidable** — duplicate outline to include tests |
+| `PreInvocation` `/compact` nudge (step `57`) | `-411` | `-103` | Triggered `-79.3%` context drop at step `62` |
+| `andare_run` JSON wrapper across `6` task commands | `-851` | `-213` | `0/6` filtered (`2,665` raw chars across `3–15` lines/cmd -> `3,516` JSON chars) |
+| **Total direct char overhead** | **`-20,516`** | **`-5,129`** | `10,769` chars (`~2,692` tok) directly avoidable (`SKILL.md` + duplicate outline) |
+| **Net direct ingestion balance (`12` touched files only, excl. skipped files & `/compact`)** | **`+11,657`** | **`+2,914`** | Rises to **`+27,453` chars (`~6,863` tok)** without `SKILL.md`, duplicate outline, and small-file `andare_read_symbol` framing tax (`5,027` chars) |
+| **Post-compact retry tax** (step `68` `andare_run` failure) | — | **`18,149` uncached in + `163` out** | `Command`/`Cwd` casing error after `/compact` dropped inline signatures on `gemini-4-hydrogen-high` |
+
+### Key Findings & Actionable Optimizations
+1. **`/compact` cadence was the largest single token saver (`-79.3%` context per turn after step `62`):** Shrinking active context from `83,080` to `17,174` tokens overshadowed every individual tool optimization on multi-turn continuation work.
+2. **`andare_read_symbol` shines on true partial reads of `>250L` files (`+57.0%` saved), but hurts small files (`-26.7%`):** On `<=135L` files (`7` files here) and heavily-chunked reads (`AppViewModel.swift` at `83%` across `5` calls, `-4.4%`), JSON/line-number framing costs more than built-in `read_file`.
+3. **`andare_run` had `0/6` filtered commands on concise Swift scripts:** Because build/test outputs were only `3–15` lines (`2,665` raw chars total), `andare_run` added a `-851`-char wrapper tax — reinforcing that `andare_run` pays off only on verbose outputs (`>40` lines / `>2,500` chars).
+4. **Three concrete `efficient-mode` plugin improvements** (would more than double net direct savings from `+11,657` to `+27,453` chars and eliminate the post-compact retry turn):
+   - **Use built-in `read_file` for `< 200L` files:** Align the playbook explicitly with `largeFileLineThreshold: 250` so small files avoid `andare_read_symbol` framing overhead.
+   - **Default to one `andare_outline(..., includeTests: true)` call and skip `SKILL.md`:** Once the `PreInvocation` hook injects the playbook, re-reading `SKILL.md` (`-3,892` chars) and running a second outline (`-6,877` chars) are pure duplicate overhead.
+   - **Re-inject compact lowercase MCP argument signatures after `/compact`:** Preserving `andare_run(cwd, command, ...)` casing in post-compaction context prevents execution turns from burning a full retry round-trip (`18,149` uncached input + `163` output tokens).
+
+---
+
+## 2026-12-14 — Post-Optimization Efficient Mode + Andare MCP Audit on Ecco Azulejo Theme Redesign `[blog-topic]`
+
+- **Task audited**: Full UI theme redesign of `/Users/joe/Documents/projects/ecco` from `ecco_azulejo_design_system.md` (`1` new file `EccoTheme.swift` `564L` + `9` modified/rewritten files across `EccoCore`, `EccoApp`, `EccoTests`, and `bundle_app.sh`), verified via `./scripts/build.sh --test` (`12/12` passing).
+- **Configuration**: Updated `efficient-mode` plugin (`strictHooks: true`, `largeFileLineThreshold: 250`, inline lowercase MCP signatures, no `SKILL.md` re-read, single `includeTests: true` outline, `<200L` built-in `read_file`), `andare` deterministic MCP (`andare_outline`, `andare_read_symbol`, `andare_search`, `andare_run`).
+- **Data source**: Full API + tool payload audit of `transcript_full.jsonl` (conversation `cd835742-1224-4d49-b2ee-7d9e3cbc8dec`, steps `0–87`, wall clock `5m 05s`: `22:40:43Z -> 22:45:48Z`, excluding follow-up meta-analysis steps `88+`). Exact pre-session file sizes reconstructed from unmodified disk files, `edit_file` deltas, and saved pre-rewrite step outputs (`steps/{22,23,24}/output.txt` + steps `33`, `53`, `64`). Token conversions from chars use `chars / 4`; API token counts are exact telemetry.
+
+### Session-Level API Token Telemetry (Steps `0–87`)
+
+| Phase / Event | Models / Turns | Uncached Input | Cache Read | Output | Peak / Context Trajectory & Notes |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **Planning & investigation** (steps `2–38`) | `8` turns (`gemini-4-neon-high`) | `62,786` | `242,808` (`79.5%` hit) | `19,234` | `305,594` total input; peak context `60,728` tok (step `38`) |
+| **Execution & verification** (steps `41–87`) | `13` turns (`gemini-4-hydrogen-high`) | `123,347` | `1,073,250` (`89.7%` hit) | `35,669` | `1,196,597` total input; peak context `109,122` tok (step `87`) |
+| **Total task** (steps `0–87`) | `21` turns | **`186,133`** | **`1,316,058`** (`87.6%` hit) | **`54,903`** | `1,502,191` total input processed |
+| **`PreToolUse` hard redirects** (steps `15–18`) | `4` redirects -> `2` extra planning turns | `9,152` | `57,418` | `1,276` | Triggered by `read_file` on `4` `>250L` UI views needed in full |
+| **`/compact` triggers during task** | `0` triggers | — | — | — | All `88` steps ran in one uninterrupted turn; nudge fired at step `89` |
+
+### Exact Per-File Read Comparison (`13` Inspected Files; `13` Other Repo Files = `2,767L` / `122,053` Chars Skipped via `andare_outline`)
+
+| Group / File | Lines Read / Pre-Session | Calls | Payload Ingested (Chars) | Pre-Session Raw File (Chars) | Net Chars Saved | Notes |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| `Sources/EccoCore/Models.swift` | `24 / 308L` | `1` *(batch)* | `~880` | `9,835` | **`+8,955` (`+91.1%`)** | Step `11` batch `andare_read_symbol` |
+| `Sources/EccoApp/AppViewModel.swift` | `120 / 675L` | `1` *(batch)* | `~5,285` | `26,230` | **`+20,945` (`+79.9%`)** | Step `11` batch `andare_read_symbol` |
+| `Sources/EccoTests/main.swift` | `82 / 501L` | `1` | `4,472` | `26,908` | **`+22,436` (`+83.4%`)** | Step `76` `andare_read_symbol` |
+| **Subtotal: `3` true partial large-file reads (`andare_read_symbol`)** | `226 / 1,484L` | `2` calls | **`10,637`** | **`62,973`** | **`+52,336` (`+83.1%`, `~13,084` tok)** | Strong savings on targeted slices |
+| **Subtotal: `6` small/full files via built-in `read_file` (`<=216L`)** | `574 / 574L` | `6` calls | `23,253` | `20,709` | `0` framing tax | `Package.swift` (`30L`/`750`), `EccoApp.swift` (`49L`/`1,344`), `build.sh` (`50L`/`1,256`), `ModelCatalog.swift` (`94L`/`3,917`), `bundle_app.sh` (`135L`/`4,214`), `SettingsView.swift` (`216L`/`9,228`) |
+| **Subtotal: `4` full-file large UI views (`>250L`) hit by `PreToolUse` hard-deny** | `1,389 / 1,389L` | `4` denies + `4` MCP + `5` `read_file` | `76,970` | `57,371` | **`-19,599` (`-34.2%`, `~4,900` tok penalty)** | `MainWindowView.swift` (`283L`/`11,782`), `WelcomeView.swift` (`295L`/`12,774`), `MarkdownResponseView.swift` (`260L`/`10,276`), `ChatView.swift` (`551L`/`22,539`); includes `2,134` deny errors + `471` spill notices + `65,666` double-numbered `steps/{22,23,24}/output.txt` + `3,896` step `33` tail + `4,803` steps `53`/`64` gap reads |
+
+### Complete Overhead & Net Context Ledger (Steps `0–87`)
+
+| Item / Mechanism | Impact (Chars) | Est. Tokens (`chars / 4`) | Notes |
+| :--- | :--- | :--- | :--- |
+| **Direct partial-read savings (`3` large files)** | **`+52,336`** | **`+13,084`** | `andare_read_symbol` vs full-file reads (`Models.swift`, `AppViewModel.swift`, `EccoTests/main.swift`) |
+| `PreInvocation` playbook injection (step `1`, `0` `SKILL.md` reads) | `-1,579` | `-395` | Avoided `-3,892` chars of `SKILL.md` re-read |
+| Single `andare_outline(..., includeTests: true)` (step `5`, `26` files / `6,214L`) | `-7,199` | `-1,800` | Avoided duplicate outline (`-6,877` chars); skipped `13` other repo files (`122,053` chars) |
+| `3` `andare_search` calls (steps `6`, `12`, `34`) | `-4,716` | `-1,179` | Bounded grouped grep across `Sources/` and `Sources/EccoTests` |
+| `4` `andare_run` calls (steps `37`, `79`, `82`, `86`) | `-4,036` | `-1,009` | `0/4` filtered on concise `<=40L` Swift/git outputs |
+| `PreToolUse` hook-forced full-view detour penalty (`4` views `>250L`) | **`-19,599`** | **`-4,900`** | Plus `2` extra planning turns (`9,152` uncached in + `1,276` out) |
+| **Net direct ingestion balance (`13` inspected files, excl. `122,053` skipped chars)** | **`+15,207`** | **`~3,802`** | Rises to **`+34,806` chars (`~8,702` tok)** without the `>250L` full-view hook collision |
+
+### Key Findings & Actionable Optimizations
+1. **All `4` optimizations from the previous audit (`3d3dba7b`) worked cleanly:** `0` `SKILL.md` reads (`+3,892` chars), `1` `andare_outline(includeTests: true)` (`+6,877` chars), direct `read_file` on `6` small files (`<=216L`, eliminating the `-5,027`-char small-file framing tax), and `14/14` first-shot lowercase MCP calls (`0` retry tax vs `18,149` uncached in previously).
+2. **True partial reads of large files delivered `+83.1%` (`+52,336` chars / `~13,084` tok):** Targeted slices of `Models.swift`, `AppViewModel.swift`, and `EccoTests/main.swift` saved `52k+` chars, while `andare_outline` avoided reading `13` other repo files (`122,053` chars).
+3. **New bottleneck discovered — `PreToolUse` hard-deny (`>250L`) collides with full-file UI rewrites (`>60%` rule):** Denying full `read_file` on `260–551L` views forced batched `andare_read_symbol` outputs (`59.6 KB`) to spill to `.system_generated/steps/*/output.txt`, causing double-numbered `read_file` re-ingestion (`-19,599` chars) and `2` extra planning turns (`9,152` uncached in + `1,276` out). Fix: raise `largeFileLineThreshold` to `400–500L` (or permit full `read_file` once a file is outlined / when `>60%` is needed) and keep `andare_read_symbol` batches under `~10–12 KB` so they stay inline.
+4. **Single-turn plan+execute sessions defer `/compact` nudges:** Because `PreInvocation` only fires on user turns, an `88`-step single-turn session climbed to `109,122` tokens peak context before receiving the `/compact` prompt at step `89`.
+

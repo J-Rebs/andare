@@ -93,7 +93,7 @@ def cmd_summarize(args: argparse.Namespace) -> int:
 
 
 def cmd_mcp(args: argparse.Namespace) -> int:
-    return serve_stdio()
+    return serve_stdio(profile=args.profile)
 
 
 def cmd_walk(args: argparse.Namespace) -> int:
@@ -249,6 +249,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_sum.set_defaults(func=cmd_summarize)
 
     p_mcp = sub.add_parser("mcp", help="Run JSON-RPC 2.0 MCP stdio server")
+    p_mcp.add_argument(
+        "--profile",
+        choices=["deterministic", "full"],
+        default="deterministic",
+        help="Tool profile: deterministic (zero-LLM context tools, default) or full (adds local-LLM index/locate/summarize/edit)",
+    )
     p_mcp.set_defaults(func=cmd_mcp)
 
     p_walk = sub.add_parser("walk", help="Locate relevant code and explain it without editing")

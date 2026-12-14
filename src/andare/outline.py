@@ -138,7 +138,7 @@ def build_repo_outline(
     project_root: Path,
     *,
     path_prefix: str = "",
-    include_tests: bool = False,
+    include_tests: bool = True,
     max_symbols_per_file: int = 25,
 ) -> dict[str, Any]:
     """Build a dense zero-LLM skeleton map of files and top declarations across a repository."""
@@ -264,3 +264,35 @@ def read_symbol(
         "otherMatches": others,
         "code": code,
     }
+
+
+def read_symbols_batch(
+    project_root: Path,
+    reads: list[dict[str, Any]],
+    *,
+    default_context_lines: int = 2,
+    default_max_lines: int = 120,
+) -> list[dict[str, Any]]:
+    """Read multiple named symbols or line ranges in a single deterministic batch."""
+    if not reads:
+        raise ValueError("Provide a non-empty 'reads' list.")
+    items: list[dict[str, Any]] = []
+    for entry in reads:
+        if not isinstance(entry, dict) or not entry.get("relPath"):
+            raise ValueError("Each item in 'reads' must include 'relPath'.")
+        start_val = entry.get("startLine")
+        end_val = entry.get("endLine")
+        ctx_val = entry.get("contextLines")
+        max_val = entry.get("maxLines")
+        items.append(
+            read_symbol(
+                project_root,
+                str(entry["relPath"]),
+                symbol=str(entry.get("symbol") or ""),
+                start_line=int(start_val) if start_val is not None else None,
+                end_line=int(end_val) if end_val is not None else None,
+                context_lines=int(ctx_val) if ctx_val is not None else default_context_lines,
+                max_lines=int(max_val) if max_val is not None else default_max_lines,
+            )
+        )
+    return items

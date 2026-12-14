@@ -13,12 +13,13 @@ from .edit import apply_edit, generate_code, pick_anchor, repair_code
 from .index import build_or_load_index, project_cache_dir
 from .locate import locate_target
 from .ollama import DEFAULT_CODER_MODEL, DEFAULT_LOCATOR_MODEL, DEFAULT_SCOUT_MODEL, OllamaClient
-from .outline import build_repo_outline, read_symbol
+from .outline import build_repo_outline, read_symbol, read_symbols_batch
 from .runner import run_filtered_command
+from .search import search_repo
 from .summarize import summarize_text
 from .verify import detect_verify_command, format_unified_diff, verify_candidate
 
-TOOL_DEFINITIONS: list[dict[str, Any]] = [
+DETERMINISTIC_TOOL_DEFINITIONS: list[dict[str, Any]] = [
     {
         "name": "andare_outline",
         "description": "Deterministically map files, types, and function/method line ranges across a repository with zero LLM calls (~50ms).",
@@ -27,7 +28,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
             "properties": {
                 "project": {"type": "string", "description": "Absolute path to target repository root"},
                 "pathPrefix": {"type": "string", "description": "Optional directory prefix filter (e.g. 'Sources/EccoCore')"},
-                "includeTests": {"type": "boolean", "description": "Include test directories (default false)"},
+                "includeTests": {"type": "boolean", "description": "Include test directories (default true)"},
                 "maxSymbolsPerFile": {"type": "integer", "description": "Max declarations shown per file (default 25)"},
             },
             "required": ["project"],
@@ -35,19 +36,41 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
     },
     {
         "name": "andare_read_symbol",
-        "description": "Read only a named class/struct/func/method or compact line range from a file (deterministically, zero LLM tokens).",
+        "description": "Read a named symbol, line range, or batch (`reads: [...]`) deterministically with zero LLM tokens.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "project": {"type": "string", "description": "Absolute path to target repository root"},
-                "relPath": {"type": "string", "description": "Relative path from project root"},
+                "relPath": {"type": "string", "description": "Relative path from project root (for single read)"},
                 "symbol": {"type": "string", "description": "Function, method, or type name to read"},
                 "startLine": {"type": "integer", "description": "Optional 1-based start line (overrides symbol lookup)"},
                 "endLine": {"type": "integer", "description": "Optional 1-based end line when using startLine"},
                 "contextLines": {"type": "integer", "description": "Extra lines around matched symbol (default 2)"},
                 "maxLines": {"type": "integer", "description": "Max lines returned (default 120)"},
+                "reads": {
+                    "type": "array",
+                    "description": "Optional batch list of {relPath, symbol?, startLine?, endLine?, maxLines?, contextLines?}",
+                    "items": {"type": "object"},
+                },
             },
-            "required": ["project", "relPath"],
+            "required": ["project"],
+        },
+    },
+    {
+        "name": "andare_search",
+        "description": "Deterministically search repository code (via rg/Python fallback) with bounded matches grouped by file.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "project": {"type": "string", "description": "Absolute path to target repository root"},
+                "query": {"type": "string", "description": "Literal text or regex pattern to search for"},
+                "pathPrefix": {"type": "string", "description": "Optional directory prefix filter"},
+                "regex": {"type": "boolean", "description": "Treat query as regex (default false)"},
+                "caseSensitive": {"type": "boolean", "description": "Case-sensitive search (default false)"},
+                "maxMatches": {"type": "integer", "description": "Maximum total match lines returned (default 40)"},
+                "maxFiles": {"type": "integer", "description": "Maximum matched files returned (default 15)"},
+            },
+            "required": ["project", "query"],
         },
     },
     {
@@ -66,6 +89,9 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
             "required": ["cwd", "command"],
         },
     },
+]
+
+LLM_TOOL_DEFINITIONS: list[dict[str, Any]] = [
     {
         "name": "andare_index",
         "description": "Build or refresh Andare's mtime-cached progressive repo index for a project.",
@@ -125,6 +151,18 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
         },
     },
 ]
+
+TOOL_DEFINITIONS: list[dict[str, Any]] = DETERMINISTIC_TOOL_DEFINITIONS + LLM_TOOL_DEFINITIONS
+DETERMINISTIC_TOOL_NAMES = {tool["name"] for tool in DETERMINISTIC_TOOL_DEFINITIONS}
+LLM_TOOL_NAMES = {tool["name"] for tool in LLM_TOOL_DEFINITIONS}
+
+
+def tools_for_profile(profile: str) -> list[dict[str, Any]]:
+    if profile == "deterministic":
+        return DETERMINISTIC_TOOL_DEFINITIONS
+    if profile == "full":
+        return TOOL_DEFINITIONS
+    raise ValueError(f"Unknown MCP profile: {profile!r} (expected 'deterministic' or 'full')")
 
 
 def _stderr_log(msg: str) -> None:
@@ -257,22 +295,49 @@ def _call_andare_outline(args: dict[str, Any]) -> dict[str, Any]:
     return build_repo_outline(
         Path(args["project"]),
         path_prefix=str(args.get("pathPrefix") or ""),
-        include_tests=bool(args.get("includeTests", False)),
+        include_tests=bool(args.get("includeTests", True)),
         max_symbols_per_file=int(args.get("maxSymbolsPerFile", 25)),
     )
 
 
 def _call_andare_read_symbol(args: dict[str, Any]) -> dict[str, Any]:
+    project_root = Path(args["project"])
+    reads = args.get("reads")
+    if reads is not None:
+        if not isinstance(reads, list):
+            raise ValueError("'reads' must be a list of read specs.")
+        items = read_symbols_batch(
+            project_root,
+            reads,
+            default_context_lines=int(args.get("contextLines", 2)),
+            default_max_lines=int(args.get("maxLines", 120)),
+        )
+        return {"items": items}
+
+    if not args.get("relPath"):
+        raise ValueError("Provide either 'relPath' or 'reads'.")
     start_val = args.get("startLine")
     end_val = args.get("endLine")
     return read_symbol(
-        Path(args["project"]),
+        project_root,
         str(args["relPath"]),
         symbol=str(args.get("symbol") or ""),
         start_line=int(start_val) if start_val is not None else None,
         end_line=int(end_val) if end_val is not None else None,
         context_lines=int(args.get("contextLines", 2)),
         max_lines=int(args.get("maxLines", 120)),
+    )
+
+
+def _call_andare_search(args: dict[str, Any]) -> dict[str, Any]:
+    return search_repo(
+        Path(args["project"]),
+        str(args["query"]),
+        path_prefix=str(args.get("pathPrefix") or ""),
+        regex=bool(args.get("regex", False)),
+        case_sensitive=bool(args.get("caseSensitive", False)),
+        max_matches=int(args.get("maxMatches", 40)),
+        max_files=int(args.get("maxFiles", 15)),
     )
 
 
@@ -288,16 +353,92 @@ def _call_andare_run(args: dict[str, Any], client: OllamaClient) -> dict[str, An
     )
 
 
+def _format_single_symbol(item: dict[str, Any]) -> str:
+    header = (
+        f"--- {item['relPath']} L{item['startLine']}-{item['endLine']}/{item['totalLines']} "
+        f"({item['symbol']}) ---"
+    )
+    if item.get("truncated"):
+        header += " [truncated]"
+    parts = [header]
+    other = item.get("otherMatches") or []
+    if other:
+        parts.append("otherMatches: " + ", ".join(other))
+    parts.append(str(item.get("code") or ""))
+    return "\n".join(parts)
+
+
+def format_tool_result(tool_name: str, payload: dict[str, Any], *, response_format: str = "text") -> str:
+    """Render deterministic MCP tool outputs as compact plain text (or JSON when requested)."""
+    if response_format == "json" or tool_name in LLM_TOOL_NAMES:
+        return json.dumps(payload, indent=2)
+
+    if tool_name == "andare_outline":
+        return f"# {payload['fileCount']} files, {payload['totalLines']}L\n{payload['outline']}"
+
+    if tool_name == "andare_read_symbol":
+        if "items" in payload:
+            return "\n\n".join(_format_single_symbol(item) for item in payload["items"])
+        return _format_single_symbol(payload)
+
+    if tool_name == "andare_search":
+        header = (
+            f"# {payload['returnedMatches']} matches in {payload['filesMatched']} files "
+            f"(query: {payload['query']})"
+        )
+        if payload.get("truncated"):
+            header += f" [truncated; total={payload['totalMatches']}]"
+        lines = [header]
+        for rel_path, hits in (payload.get("matchesByFile") or {}).items():
+            lines.append(f"{rel_path}:")
+            for ln, text in hits:
+                lines.append(f"  {ln}: {text}")
+        return "\n".join(lines)
+
+    if tool_name == "andare_run":
+        if not payload.get("filtered"):
+            head = f"exit={payload['exitCode']} ({payload['durationSec']}s)"
+            out = str(payload.get("output") or "").strip()
+            return f"{head}\n{out}" if out else head
+
+        head = (
+            f"exit={payload['exitCode']} ({payload['durationSec']}s) "
+            f"filtered={payload['rawLines']}L/{payload['rawChars']}c log={payload.get('logPath')}"
+        )
+        sections = [head]
+        highlights = payload.get("highlights") or []
+        if highlights:
+            sections.append("[highlights]\n" + "\n".join(str(h) for h in highlights))
+        tail = payload.get("tail") or []
+        if tail:
+            sections.append("[tail]\n" + "\n".join(str(t) for t in tail))
+        llm_summary = payload.get("llmSummary")
+        if llm_summary:
+            sections.append(f"[llmSummary]\n{llm_summary}")
+        return "\n".join(sections)
+
+    return json.dumps(payload, indent=2)
+
+
 def dispatch_tool(
     name: str,
     arguments: dict[str, Any],
     client: OllamaClient,
     log: Callable[[str], None] = _stderr_log,
+    *,
+    profile: str = "full",
 ) -> dict[str, Any]:
+    if profile == "deterministic" and name in LLM_TOOL_NAMES:
+        raise ValueError(
+            f"Tool '{name}' is disabled in MCP --profile deterministic. "
+            "Start MCP with `--profile full` or use the standalone CLI (`./andare edit|locate|walk|index|summarize`)."
+        )
     if name == "andare_outline":
         return _call_andare_outline(arguments)
     if name == "andare_read_symbol":
         return _call_andare_read_symbol(arguments)
+    if name == "andare_search":
+        return _call_andare_search(arguments)
     if name == "andare_run":
         return _call_andare_run(arguments, client)
     if name == "andare_index":
@@ -315,6 +456,8 @@ def handle_request(
     msg: dict[str, Any],
     client: OllamaClient,
     log: Callable[[str], None] = _stderr_log,
+    *,
+    profile: str = "full",
 ) -> dict[str, Any] | None:
     """Handle one parsed JSON-RPC 2.0 MCP message; return None for notifications."""
     if "id" not in msg or msg.get("id") is None:
@@ -334,14 +477,16 @@ def handle_request(
         elif method == "ping":
             result = {}
         elif method == "tools/list":
-            result = {"tools": TOOL_DEFINITIONS}
+            result = {"tools": tools_for_profile(profile)}
         elif method == "tools/call":
             tool_name = params.get("name", "")
             tool_args = params.get("arguments") or {}
+            resp_format = str(tool_args.get("format") or "text").lower()
             try:
-                payload = dispatch_tool(tool_name, tool_args, client, log=log)
+                payload = dispatch_tool(tool_name, tool_args, client, log=log, profile=profile)
+                rendered = format_tool_result(tool_name, payload, response_format=resp_format)
                 result = {
-                    "content": [{"type": "text", "text": json.dumps(payload, indent=2)}],
+                    "content": [{"type": "text", "text": rendered}],
                     "isError": False,
                 }
             except Exception as exc:
@@ -368,8 +513,11 @@ def serve_stdio(
     client: OllamaClient | None = None,
     stdin: Any = None,
     stdout: Any = None,
+    *,
+    profile: str = "deterministic",
 ) -> int:
     """Run newline-delimited JSON-RPC 2.0 MCP loop on stdio."""
+    tools_for_profile(profile)
     active_client = client if client is not None else OllamaClient()
     in_stream = stdin if stdin is not None else sys.stdin
     out_stream = stdout if stdout is not None else sys.stdout
@@ -390,7 +538,7 @@ def serve_stdio(
             out_stream.flush()
             continue
 
-        resp = handle_request(msg, active_client, log=_stderr_log)
+        resp = handle_request(msg, active_client, log=_stderr_log, profile=profile)
         if resp is not None:
             out_stream.write(json.dumps(resp) + "\n")
             out_stream.flush()

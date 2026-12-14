@@ -19,6 +19,7 @@ from andare.mcp_server import handle_request
 from andare.ollama import DEFAULT_CODER_MODEL, DEFAULT_LOCATOR_MODEL, ChatResult, strip_thinking
 from andare.outline import build_repo_outline, extract_symbols, read_symbol
 from andare.runner import run_filtered_command
+from andare.search import search_repo
 from andare.summarize import clip_for_summary
 from andare.verify import detect_verify_command, extract_top_errors, format_unified_diff, verify_candidate
 
@@ -286,6 +287,7 @@ class PipelineTests(unittest.TestCase):
                     [
                         "andare_outline",
                         "andare_read_symbol",
+                        "andare_search",
                         "andare_run",
                         "andare_index",
                         "andare_locate",
@@ -304,9 +306,9 @@ class PipelineTests(unittest.TestCase):
                     client,
                     log=lambda _: None,
                 )
-                outline_data = json.loads(outline_resp["result"]["content"][0]["text"])
-                self.assertEqual(outline_data["fileCount"], 1)
-                self.assertIn("func run [L1-L3]", outline_data["outline"])
+                outline_text = outline_resp["result"]["content"][0]["text"]
+                self.assertIn("# 1 files,", outline_text)
+                self.assertIn("func run [L1-L3]", outline_text)
 
                 sym_resp = handle_request(
                     {
@@ -318,9 +320,46 @@ class PipelineTests(unittest.TestCase):
                     client,
                     log=lambda _: None,
                 )
-                sym_data = json.loads(sym_resp["result"]["content"][0]["text"])
-                self.assertEqual(sym_data["symbol"], "run")
-                self.assertIn("def run(cmd):", sym_data["code"])
+                sym_text = sym_resp["result"]["content"][0]["text"]
+                self.assertIn("--- app.py L1-3/3 (run) ---", sym_text)
+                self.assertIn("def run(cmd):", sym_text)
+
+                batch_resp = handle_request(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 210,
+                        "method": "tools/call",
+                        "params": {
+                            "name": "andare_read_symbol",
+                            "arguments": {
+                                "project": str(root),
+                                "reads": [
+                                    {"relPath": "app.py", "startLine": 1, "endLine": 2},
+                                    {"relPath": "app.py", "startLine": 3, "endLine": 3},
+                                ],
+                            },
+                        },
+                    },
+                    client,
+                    log=lambda _: None,
+                )
+                batch_text = batch_resp["result"]["content"][0]["text"]
+                self.assertIn("--- app.py L1-2/3", batch_text)
+                self.assertIn("--- app.py L3-3/3", batch_text)
+
+                search_resp = handle_request(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 211,
+                        "method": "tools/call",
+                        "params": {"name": "andare_search", "arguments": {"project": str(root), "query": "/help"}},
+                    },
+                    client,
+                    log=lambda _: None,
+                )
+                search_text = search_resp["result"]["content"][0]["text"]
+                self.assertIn("1 matches in 1 files", search_text)
+                self.assertIn("app.py:", search_text)
 
                 run_resp = handle_request(
                     {
@@ -338,12 +377,14 @@ class PipelineTests(unittest.TestCase):
                     client,
                     log=lambda _: None,
                 )
-                run_data = json.loads(run_resp["result"]["content"][0]["text"])
-                self.assertTrue(run_data["filtered"])
-                self.assertEqual(run_data["exitCode"], 0)
-                self.assertTrue(any("ALL 10 TESTS PASSED" in h for h in run_data["highlights"]))
-                if run_data["logPath"]:
-                    Path(run_data["logPath"]).unlink(missing_ok=True)
+                run_text = run_resp["result"]["content"][0]["text"]
+                self.assertIn("filtered=61L/", run_text)
+                self.assertIn("ALL 10 TESTS PASSED", run_text)
+                for line in run_text.splitlines():
+                    if "log=" in line:
+                        log_path = line.split("log=", 1)[1].strip()
+                        if log_path:
+                            Path(log_path).unlink(missing_ok=True)
 
                 loc_resp = handle_request(
                     {
@@ -557,6 +598,97 @@ class PipelineTests(unittest.TestCase):
             self.assertTrue(long_fail["filtered"])
             self.assertEqual(long_fail["exitCode"], 1)
             self.assertTrue(any("error: cannot find symbol" in h for h in long_fail["highlights"]))
+
+    def test_mcp_deterministic_profile_and_search(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "det_repo"
+            (root / "Sources").mkdir(parents=True)
+            (root / "Tests").mkdir(parents=True)
+            (root / "Sources" / "Core.py").write_text(
+                "def greet(name):\n    return f'hi {name}'\n\ndef bye():\n    return 'bye'\n",
+                encoding="utf-8",
+            )
+            (root / "Tests" / "TestCore.py").write_text(
+                "def test_greet():\n    assert greet('joe') == 'hi joe'\n",
+                encoding="utf-8",
+            )
+            client = FakeClient(lambda *a: "")
+
+            listed = handle_request(
+                {"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
+                client,
+                profile="deterministic",
+            )
+            names = [t["name"] for t in listed["result"]["tools"]]
+            self.assertEqual(
+                names,
+                ["andare_outline", "andare_read_symbol", "andare_search", "andare_run"],
+            )
+
+            blocked_edit = handle_request(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": "tools/call",
+                    "params": {"name": "andare_edit", "arguments": {"project": str(root), "task": "add x"}},
+                },
+                client,
+                profile="deterministic",
+            )
+            self.assertTrue(blocked_edit["result"]["isError"])
+            self.assertIn("--profile full", blocked_edit["result"]["content"][0]["text"])
+
+            # includeTests defaults to True now
+            outline_resp = handle_request(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 3,
+                    "method": "tools/call",
+                    "params": {"name": "andare_outline", "arguments": {"project": str(root)}},
+                },
+                client,
+                profile="deterministic",
+            )
+            outline_text = outline_resp["result"]["content"][0]["text"]
+            self.assertIn("# 2 files,", outline_text)
+            self.assertIn("Tests/TestCore.py", outline_text)
+
+            # Search literal, regex, maxMatches, and pathPrefix escape validation
+            lit = search_repo(root, "greet", max_matches=1)
+            self.assertEqual(lit["returnedMatches"], 1)
+            self.assertGreaterEqual(lit["totalMatches"], 2)
+            self.assertTrue(lit["truncated"])
+
+            rx = search_repo(root, r"def\s+test_\w+", regex=True)
+            self.assertEqual(rx["filesMatched"], 1)
+            self.assertIn("Tests/TestCore.py", rx["matchesByFile"])
+
+            with self.assertRaises(ValueError):
+                search_repo(root, "greet", path_prefix="../outside")
+
+            # Short command plain-text output is strictly tighter than JSON
+            short_plain = handle_request(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 4,
+                    "method": "tools/call",
+                    "params": {"name": "andare_run", "arguments": {"cwd": str(root), "command": "echo hi"}},
+                },
+                client,
+                profile="deterministic",
+            )["result"]["content"][0]["text"]
+            short_json = handle_request(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 5,
+                    "method": "tools/call",
+                    "params": {"name": "andare_run", "arguments": {"cwd": str(root), "command": "echo hi", "format": "json"}},
+                },
+                client,
+                profile="deterministic",
+            )["result"]["content"][0]["text"]
+            self.assertTrue(short_plain.startswith("exit=0 "))
+            self.assertLess(len(short_plain), len(short_json))
 
 
 if __name__ == "__main__":
