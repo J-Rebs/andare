@@ -17,6 +17,8 @@ from andare.index import (
 from andare.locate import locate_target
 from andare.mcp_server import handle_request
 from andare.ollama import DEFAULT_CODER_MODEL, DEFAULT_LOCATOR_MODEL, ChatResult, strip_thinking
+from andare.outline import build_repo_outline, extract_symbols, read_symbol
+from andare.runner import run_filtered_command
 from andare.summarize import clip_for_summary
 from andare.verify import detect_verify_command, extract_top_errors, format_unified_diff, verify_candidate
 
@@ -279,7 +281,69 @@ class PipelineTests(unittest.TestCase):
 
                 listed = handle_request({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}, client)
                 tool_names = [t["name"] for t in listed["result"]["tools"]]
-                self.assertEqual(tool_names, ["andare_index", "andare_locate", "andare_summarize", "andare_edit"])
+                self.assertEqual(
+                    tool_names,
+                    [
+                        "andare_outline",
+                        "andare_read_symbol",
+                        "andare_run",
+                        "andare_index",
+                        "andare_locate",
+                        "andare_summarize",
+                        "andare_edit",
+                    ],
+                )
+
+                outline_resp = handle_request(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 20,
+                        "method": "tools/call",
+                        "params": {"name": "andare_outline", "arguments": {"project": str(root)}},
+                    },
+                    client,
+                    log=lambda _: None,
+                )
+                outline_data = json.loads(outline_resp["result"]["content"][0]["text"])
+                self.assertEqual(outline_data["fileCount"], 1)
+                self.assertIn("func run [L1-L3]", outline_data["outline"])
+
+                sym_resp = handle_request(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 21,
+                        "method": "tools/call",
+                        "params": {"name": "andare_read_symbol", "arguments": {"project": str(root), "relPath": "app.py", "symbol": "run"}},
+                    },
+                    client,
+                    log=lambda _: None,
+                )
+                sym_data = json.loads(sym_resp["result"]["content"][0]["text"])
+                self.assertEqual(sym_data["symbol"], "run")
+                self.assertIn("def run(cmd):", sym_data["code"])
+
+                run_resp = handle_request(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 22,
+                        "method": "tools/call",
+                        "params": {
+                            "name": "andare_run",
+                            "arguments": {
+                                "cwd": str(root),
+                                "command": "python3 -c \"[print(f'line {i}') for i in range(60)]; print('ALL 10 TESTS PASSED')\"",
+                            },
+                        },
+                    },
+                    client,
+                    log=lambda _: None,
+                )
+                run_data = json.loads(run_resp["result"]["content"][0]["text"])
+                self.assertTrue(run_data["filtered"])
+                self.assertEqual(run_data["exitCode"], 0)
+                self.assertTrue(any("ALL 10 TESTS PASSED" in h for h in run_data["highlights"]))
+                if run_data["logPath"]:
+                    Path(run_data["logPath"]).unlink(missing_ok=True)
 
                 loc_resp = handle_request(
                     {
@@ -408,6 +472,91 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual(len(errs), 2)
         self.assertTrue(all("error:" in e for e in errs))
         self.assertFalse(any("warning:" in e for e in errs))
+
+    def test_outline_and_read_symbol_swift_java_python(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "poly"
+            (root / "Sources").mkdir(parents=True)
+            (root / "Sources" / "View.swift").write_text(
+                "import SwiftUI\n"
+                "@MainActor\n"
+                "public struct ChatView {\n"
+                "    public func sendMessage(_ text: String) -> Bool {\n"
+                '        let msg = "{ok}"\n'
+                "        return !msg.isEmpty\n"
+                "    }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            (root / "App.py").write_text(
+                "def first():\n"
+                "    x = 1\n"
+                "    return x\n"
+                "\n"
+                "def second():\n"
+                "    return 2\n",
+                encoding="utf-8",
+            )
+            (root / "Main.java").write_text(
+                "public class Main {\n"
+                "    private void greet() {\n"
+                '        System.out.println("hi");\n'
+                "    }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+
+            outline = build_repo_outline(root)
+            self.assertEqual(outline["fileCount"], 3)
+            self.assertIn("struct ChatView [L3-L8]", outline["outline"])
+            self.assertIn("func sendMessage [L4-L7]", outline["outline"])
+            self.assertIn("func first [L1-L3]", outline["outline"])
+            self.assertIn("class Main [L1-L5]", outline["outline"])
+
+            swift_sym = read_symbol(root, "Sources/View.swift", symbol="sendMessage", context_lines=0)
+            self.assertEqual((swift_sym["startLine"], swift_sym["endLine"]), (4, 7))
+            self.assertIn("sendMessage", swift_sym["code"])
+            self.assertNotIn("struct ChatView", swift_sym["code"])
+
+            py_sym = read_symbol(root, "App.py", symbol="first", context_lines=0)
+            self.assertEqual((py_sym["startLine"], py_sym["endLine"]), (1, 3))
+            self.assertNotIn("def second", py_sym["code"])
+
+            with self.assertRaises(ValueError):
+                read_symbol(root, "../outside.txt", symbol="x")
+            with self.assertRaises(ValueError):
+                read_symbol(root, "Main.java", symbol="doesNotExist")
+
+    def test_runner_filters_verbose_output_and_preserves_errors(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "proj"
+            logs = Path(tmp) / "logs"
+            root.mkdir()
+
+            short_res = run_filtered_command(root, "echo hello-world", logs_dir=logs)
+            self.assertFalse(short_res["filtered"])
+            self.assertEqual(short_res["output"], "hello-world")
+            self.assertIsNone(short_res["logPath"])
+
+            long_pass = run_filtered_command(
+                root,
+                "python3 -c \"[print(f'noise {i}') for i in range(60)]; print('Tests run: 12, Failures: 0'); print('BUILD SUCCESS')\"",
+                logs_dir=logs,
+            )
+            self.assertTrue(long_pass["filtered"])
+            self.assertEqual(long_pass["exitCode"], 0)
+            self.assertTrue(Path(long_pass["logPath"]).is_file())
+            self.assertTrue(any("Tests run: 12" in h for h in long_pass["highlights"]))
+            self.assertLess(len("\n".join(long_pass["highlights"])), long_pass["rawChars"])
+
+            long_fail = run_filtered_command(
+                root,
+                "python3 -c \"[print(f'info line {i}') for i in range(55)]; print('Sources/Foo.swift:12:5: error: cannot find symbol'); import sys; sys.exit(1)\"",
+                logs_dir=logs,
+            )
+            self.assertTrue(long_fail["filtered"])
+            self.assertEqual(long_fail["exitCode"], 1)
+            self.assertTrue(any("error: cannot find symbol" in h for h in long_fail["highlights"]))
 
 
 if __name__ == "__main__":

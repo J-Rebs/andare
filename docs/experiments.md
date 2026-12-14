@@ -89,3 +89,25 @@ A chronological benchmark log tracking local model accuracy, latency, token thro
   2. **Live MCP process reload boundary:** Any `andare` MCP subprocess started earlier in the session holds pre-Swift Python modules in memory until reloaded/restarted.
   3. **Clear ROI boundary discovered:** `andare` MCP delivers huge measured savings (**89%–98%**) on **large, unfamiliar single files (`>300–1,800+` lines)** and **verbose >100-line logs**, and **0% savings** on greenfield scaffolding, small modular files (`<250L`), or multi-file doc+code edits.
 
+---
+
+## 2026-12-14 — Deterministic Exploration & Pre-Filtered Command Runner (`andare_outline`, `andare_read_symbol`, `andare_run`) `[blog-topic]`
+
+- **Motivation**: `andare_summarize` previously ran *after* `run_command` had already polluted remote context, and `andare_locate` spent `7–11s` of 3B inference per query. Adding zero-LLM `andare_outline` + `andare_read_symbol` and pre-filtered `andare_run` eliminates both bottlenecks.
+- **Session measured**: Live 5-call `./andare mcp` stdio subprocess benchmark against `/Users/joe/Documents/projects/ecco` (branch `v2`, 15 non-test Swift files under `Sources/`, `2,474` lines total). Token estimates use `chars / 4`.
+
+### Live Multi-Turn Benchmark Table (`ecco` SwiftUI Repo)
+
+| Turn / MCP Tool Call | Baseline Without Andare | MCP Payload Returned | Est. Remote Token Reduction | Wall Time | Accuracy / Verification |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **Turn 1: `andare_outline`** (`Sources/`) | `99,756` chars (`~24,939` tok across `15` Swift files / `2,474L`) | `3,916` chars (`~979` tok) | **96.1%** | **`9.0 ms`** | Mapped all `15` files & declarations (`0` LLM calls) |
+| **Turn 2: `andare_read_symbol`** (`AppViewModel.swift`, `sendCurrentMessage`) | `15,839` chars (`~3,960` tok full `429L` file) | `1,993` chars (`~498` tok) | **87.4%** | **`1.7 ms`** | Exact `L245-L286` slice (`+2` context lines) |
+| **Turn 3: `andare_read_symbol`** (`ChatView.swift`, `MessageBubbleView`) | `15,598` chars (`~3,900` tok full `378L` file) | `5,284` chars (`~1,321` tok) | **66.1%** | **`1.3 ms`** | Exact `L218-L316` slice (`+2` context lines) |
+| **Turn 4a: `andare_run`** (`git log -p -n 3`, `195` raw lines) | `12,576` chars (`~3,144` tok raw diff output) | `1,834` chars (`~458` tok) | **85.4%** | **`12.7 ms`** | `filtered: true`; highlights + tail preserved, raw log saved |
+| **Turn 4b: `andare_run`** (`bash scripts/build.sh --test`, `11` raw lines) | `406` chars (`~102` tok) | `549` chars (`~137` tok) | **`-35.2%`** *(short-log JSON tax)* | `4,097.9 ms` | `exitCode: 0`, `filtered: false` (all `11` lines inline) |
+| **Cumulative Total (5 turns)** | **`144,175` chars (`~36,044` tok)** | **`13,576` chars (`~3,394` tok)** | **90.6%** (`~32,650` tok saved) | **`4,122.6 ms`** (`24.7 ms` excl. `swiftc`) | **100% deterministic accuracy** |
+
+### Key Takeaways
+1. **Deterministic beats local-LLM guessing for structure & commands:** `andare_outline` + `andare_read_symbol` + `andare_run` delivered **90.6% cumulative remote token reduction** in **`24.7 ms` of tool overhead** (excluding Swift compilation), with zero 3B misrouting risk.
+2. **Short command threshold matters:** When a command outputs `<= 40` lines and `<= 2,500` chars (like `scripts/build.sh --test`'s `11` lines), `andare_run`'s JSON wrapper adds ~`35` tokens (`-35.2%`). Real savings kick in on verbose >40-line diffs, test logs, and compiler traces (**85.4%+**).
+

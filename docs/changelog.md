@@ -2,6 +2,12 @@
 
 A concise running log of architectural changes, model presets, and local-inference findings as Andare evolves.
 
+## 2026-12-14 — Deterministic Exploration, Pre-Filtered Command Runner & Swift Support `[blog-topic]`
+- **Blog topic**: *"Why Zero-LLM Determinism (`andare_outline`, `andare_read_symbol`) + Pre-Filtered `andare_run` Beat Post-Hoc Local Summarization"* — auditing why an earlier greenfield Swift build saved `0` remote tokens, then flipping the ROI to **90.6% cumulative token reduction (`~36,044 -> ~3,394` tok)** across 5 live MCP turns on `ecco`.
+- **Deterministic skeleton & symbol slicing (`src/andare/outline.py`)**: Added zero-LLM `andare_outline` and `andare_read_symbol` supporting Swift, Java, Python, TS/JS, Go, and Rust with brace/indent boundary scanning and path-traversal guards.
+- **Pre-filtered command runner (`src/andare/runner.py`)**: Added `andare_run`, keeping verbose >40-line stdout/stderr out of remote context (saving raw logs to `~/.andare/logs/`, extracting compiler errors & test summaries deterministically, with optional local LLM summary).
+- **Swift support & tests (`src/andare/{index,verify,mcp_server}.py`, `tests/test_pipeline.py`)**: Added `.swift` indexing/declaration cues, `scripts/build.sh` / `Package.swift` / `swiftc` verification detection, and warning filtering; `13/13` unit tests passing (`0.203s`).
+
 ## 2026-12-14 — Stdlib Python MCP Server (`andare mcp`) & Remote-to-Local Token Delegation `[blog-topic]`
 - **Blog topic**: *"Delegating From Cloud Models to a Local 3B Agent via MCP: Cutting Remote Context Tokens by 90%+"* — wiring Andare v2 (`andare_index`, `andare_locate`, `andare_summarize`, `andare_edit`) into Antigravity via stdio MCP (`~/.gemini/config/mcp_config.json`) so remote agents offload large-file localization, log compression, and mechanical single-file edits to `Ministral-3-3B` / `LFM2.5-1.2B` on an 8 GB Mac.
 - **MCP server & solo default (`src/andare/{mcp_server,summarize,ollama,__main__}.py`)**: Added zero-dependency JSON-RPC 2.0 MCP stdio server (`./andare mcp`), CLI `locate`/`summarize` subcommands, `Ministral-3-3B` solo default (`DEFAULT_CODER_MODEL = DEFAULT_LOCATOR_MODEL`), and `"keep_alive": "15m"` to keep Metal GPU warm across calls.

@@ -13,10 +13,59 @@ from .edit import apply_edit, generate_code, pick_anchor, repair_code
 from .index import build_or_load_index, project_cache_dir
 from .locate import locate_target
 from .ollama import DEFAULT_CODER_MODEL, DEFAULT_LOCATOR_MODEL, DEFAULT_SCOUT_MODEL, OllamaClient
+from .outline import build_repo_outline, read_symbol
+from .runner import run_filtered_command
 from .summarize import summarize_text
 from .verify import detect_verify_command, format_unified_diff, verify_candidate
 
 TOOL_DEFINITIONS: list[dict[str, Any]] = [
+    {
+        "name": "andare_outline",
+        "description": "Deterministically map files, types, and function/method line ranges across a repository with zero LLM calls (~50ms).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "project": {"type": "string", "description": "Absolute path to target repository root"},
+                "pathPrefix": {"type": "string", "description": "Optional directory prefix filter (e.g. 'Sources/EccoCore')"},
+                "includeTests": {"type": "boolean", "description": "Include test directories (default false)"},
+                "maxSymbolsPerFile": {"type": "integer", "description": "Max declarations shown per file (default 25)"},
+            },
+            "required": ["project"],
+        },
+    },
+    {
+        "name": "andare_read_symbol",
+        "description": "Read only a named class/struct/func/method or compact line range from a file (deterministically, zero LLM tokens).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "project": {"type": "string", "description": "Absolute path to target repository root"},
+                "relPath": {"type": "string", "description": "Relative path from project root"},
+                "symbol": {"type": "string", "description": "Function, method, or type name to read"},
+                "startLine": {"type": "integer", "description": "Optional 1-based start line (overrides symbol lookup)"},
+                "endLine": {"type": "integer", "description": "Optional 1-based end line when using startLine"},
+                "contextLines": {"type": "integer", "description": "Extra lines around matched symbol (default 2)"},
+                "maxLines": {"type": "integer", "description": "Max lines returned (default 120)"},
+            },
+            "required": ["project", "relPath"],
+        },
+    },
+    {
+        "name": "andare_run",
+        "description": "Run a build, test, or git command locally and pre-filter verbose output so raw logs never bloat remote context (full raw log saved to disk).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "cwd": {"type": "string", "description": "Absolute working directory path"},
+                "command": {"type": "string", "description": "Shell command to run"},
+                "focus": {"type": "string", "description": "Optional summary focus when useLlm=true"},
+                "timeoutSec": {"type": "integer", "description": "Command timeout in seconds (default 120)"},
+                "useLlm": {"type": "boolean", "description": "Also summarize long output with local Ollama model (default false)"},
+                "model": {"type": "string", "description": "Optional Ollama model ID when useLlm=true"},
+            },
+            "required": ["cwd", "command"],
+        },
+    },
     {
         "name": "andare_index",
         "description": "Build or refresh Andare's mtime-cached progressive repo index for a project.",
@@ -204,12 +253,53 @@ def _call_andare_edit(args: dict[str, Any], client: OllamaClient, log: Callable[
     }
 
 
+def _call_andare_outline(args: dict[str, Any]) -> dict[str, Any]:
+    return build_repo_outline(
+        Path(args["project"]),
+        path_prefix=str(args.get("pathPrefix") or ""),
+        include_tests=bool(args.get("includeTests", False)),
+        max_symbols_per_file=int(args.get("maxSymbolsPerFile", 25)),
+    )
+
+
+def _call_andare_read_symbol(args: dict[str, Any]) -> dict[str, Any]:
+    start_val = args.get("startLine")
+    end_val = args.get("endLine")
+    return read_symbol(
+        Path(args["project"]),
+        str(args["relPath"]),
+        symbol=str(args.get("symbol") or ""),
+        start_line=int(start_val) if start_val is not None else None,
+        end_line=int(end_val) if end_val is not None else None,
+        context_lines=int(args.get("contextLines", 2)),
+        max_lines=int(args.get("maxLines", 120)),
+    )
+
+
+def _call_andare_run(args: dict[str, Any], client: OllamaClient) -> dict[str, Any]:
+    return run_filtered_command(
+        Path(args["cwd"]),
+        str(args["command"]),
+        focus=str(args.get("focus") or ""),
+        timeout_sec=int(args.get("timeoutSec", 120)),
+        use_llm=bool(args.get("useLlm", False)),
+        client=client,
+        model=str(args.get("model") or DEFAULT_SCOUT_MODEL),
+    )
+
+
 def dispatch_tool(
     name: str,
     arguments: dict[str, Any],
     client: OllamaClient,
     log: Callable[[str], None] = _stderr_log,
 ) -> dict[str, Any]:
+    if name == "andare_outline":
+        return _call_andare_outline(arguments)
+    if name == "andare_read_symbol":
+        return _call_andare_read_symbol(arguments)
+    if name == "andare_run":
+        return _call_andare_run(arguments, client)
     if name == "andare_index":
         return _call_andare_index(arguments, client, log)
     if name == "andare_locate":
