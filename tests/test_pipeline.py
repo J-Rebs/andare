@@ -51,6 +51,9 @@ class PipelineTests(unittest.TestCase):
         lines = [
             "    private boolean handleCommand(String command) {",
             "        if (command.isEmpty()) {",
+            "        } else if (x > 0) {",
+            "        } catch (Exception e) {",
+            "                messages.size() > 0) {",
             '        out.println("label: value");',
             "        switch (command) {",
             '            case "/help" -> printHelp();',

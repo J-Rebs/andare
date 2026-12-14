@@ -124,14 +124,31 @@ def format_cue_suffix(has_switch: bool, commands: list[str], max_commands: int =
 
 
 DECL_NAME_RE = re.compile(r"([A-Za-z_$][A-Za-z0-9_$]*)$")
+CONTROL_WORDS = {"if", "for", "while", "switch", "catch", "try", "else", "return", "new", "synchronized"}
+DECL_MODIFIERS = (
+    "public ",
+    "private ",
+    "protected ",
+    "static ",
+    "final ",
+    "synchronized ",
+    "abstract ",
+    "default ",
+    "void ",
+    "func ",
+    "fn ",
+    "function ",
+    "async ",
+    "export ",
+)
 
 
 def _is_declaration_line(trimmed: str) -> bool:
-    if "(" not in trimmed or trimmed.startswith(CONTROL_PREFIXES) or trimmed.startswith(("//", "*")):
+    if "(" not in trimmed or trimmed.startswith(("}", "//", "*")) or trimmed.startswith(CONTROL_PREFIXES):
         return False
     if trimmed.startswith(("def ", "async def ")) and trimmed.endswith(":"):
         return True
-    return trimmed.endswith("{") and "->" not in trimmed and "=" not in trimmed
+    return trimmed.endswith("{") and "->" not in trimmed and "=" not in trimmed and trimmed.startswith(DECL_MODIFIERS)
 
 
 def extract_headers(lines: list[str], start_line: int, end_line: int, limit: int = 4) -> list[str]:
@@ -165,11 +182,12 @@ def extract_method_names(lines: list[str], start_line: int, end_line: int, limit
         if not match:
             continue
         name = match.group(1)
-        if name not in seen:
-            seen.add(name)
-            names.append(name)
-            if len(names) >= limit:
-                break
+        if name in CONTROL_WORDS or name in seen:
+            continue
+        seen.add(name)
+        names.append(name)
+        if len(names) >= limit:
+            break
     return names
 
 

@@ -102,6 +102,7 @@ class OllamaClient:
             "messages": messages,
             "stream": False,
             "options": {
+                "num_ctx": 4096,
                 "temperature": temperature,
                 "num_predict": max_tokens,
                 "repeat_penalty": 1.2 if format_schema is not None else 1.15,

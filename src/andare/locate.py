@@ -90,6 +90,7 @@ def _pick_directory(
         ],
         format_schema=enum_schema("directory", dir_names),
         max_tokens=48,
+        temperature=0.0,
     )
     _log_metrics("pick-dir", res.prompt_tokens, res.output_tokens, res.tok_per_sec, log)
     trace.append(f"## Phase B1a: Directory Picker\n```json\n{res.content}\n```\n")
@@ -127,6 +128,7 @@ def _pick_file(
         ],
         format_schema=enum_schema("targetFile", paths),
         max_tokens=48,
+        temperature=0.0,
     )
     _log_metrics("pick-file", res.prompt_tokens, res.output_tokens, res.tok_per_sec, log)
     trace.append(f"## Phase B1b: File Picker\n```json\n{res.content}\n```\n")
@@ -151,18 +153,30 @@ def _pick_chunk(
     ranges = [f"L{c.start_line}-L{c.end_line}" for c in file.chunks]
     bullets = []
     for c in file.chunks:
-        names = extract_method_names(lines, c.start_line, c.end_line, limit=10)
-        method_tag = f"({', '.join(names)}) " if names else ""
-        bullets.append(f"- L{c.start_line}-L{c.end_line}: {method_tag}{c.summary}")
+        names = extract_method_names(lines, c.start_line, c.end_line, limit=8)
+        summary = c.summary.strip()
+        cue = ""
+        if summary.endswith("]") and "[" in summary:
+            idx = summary.rfind("[")
+            cue = summary[idx:].strip()
+            prose = summary[:idx].strip()
+        else:
+            prose = summary
+        parts = [f"- L{c.start_line}-L{c.end_line}"]
+        if cue:
+            parts.append(cue)
+        if names:
+            parts.append(f"({', '.join(names)})")
+        bullets.append(f"{' '.join(parts)}: {prose}")
     res = client.chat(
         locator_model,
         [
             {
                 "role": "system",
                 "content": (
-                    "Pick the ONE chunkRange whose summary and [switch; commands: ...] match where the task belongs. "
-                    "If the task adds a slash command (like `/foo`), prefer the entry tagged with "
-                    "`[switch; commands: /...]` over a plain `[switch]`. "
+                    "Pick the ONE chunkRange where the edit belongs. "
+                    "If the task adds a slash command (like `/foo`), you MUST pick the chunk tagged "
+                    "`[switch; commands: /...]` (not a bare `[switch]`). "
                     "Output JSON only matching the schema."
                 ),
             },
@@ -173,6 +187,7 @@ def _pick_chunk(
         ],
         format_schema=enum_schema("chunkRange", ranges),
         max_tokens=48,
+        temperature=0.0,
     )
     _log_metrics("pick-chunk", res.prompt_tokens, res.output_tokens, res.tok_per_sec, log)
     trace.append(f"## Phase B2a: Chunk Picker\n```json\n{res.content}\n```\n")
@@ -248,6 +263,7 @@ def _zoom_window(
         ],
         format_schema=enum_schema("chunkRange", sub_ranges),
         max_tokens=48,
+        temperature=0.0,
     )
     _log_metrics("zoom-window", res.prompt_tokens, res.output_tokens, res.tok_per_sec, log)
     trace.append(f"## Phase B2b: Sub-Window Zoom\n```json\n{res.content}\n```\n")
