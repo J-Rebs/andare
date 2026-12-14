@@ -55,3 +55,30 @@ A chronological benchmark log tracking local model accuracy, latency, token thro
 1. **Where the real token savings are:** Returning a 75-line located window (`~981` tok), 4-bullet build summary (`~69` tok), or verified 19-line unified diff (`~355` tok) instead of full 1,890-line Java files or raw Maven logs consistently cuts remote context ingestion by **89%–98%** for ~5–23s of free local compute.
 2. **Where to stay cautious:** `andare_locate` is reliable when symbol/cue words appear in `.toc.txt` (`"slash commands"` -> `L951-L1025`), but secondary queries (`"Where is /help printed?"`) can still misroute; and `LFM2.5-1.2B` summarization compresses logs aggressively but can drop specific integers unless regex-extracted or verified.
 
+---
+
+## 2026-12-14 — Real-World `andare` MCP Usage Audit During Ecco v2 Build `[blog-topic]`
+
+- **Task audited**: Full ground-up redesign and build of Ecco v2 (native SwiftUI macOS app + bundled `llama-server`, `23` new files, `2,929` lines added on `ecco` branch `v2`, commits `bfd1e5d` and `8ed8fa9`), executed immediately after registering `andare` MCP globally and enabling the local-delegation rule.
+- **Data source**: Full session transcript audit (`transcript.jsonl`, lines `1275–1387`, covering the entire Ecco v2 build).
+
+### Quantified Usage & Savings
+
+| Metric | Measured Value | Notes |
+| :--- | :--- | :--- |
+| **`andare` MCP calls (`call_mcp_tool`)** | **`0`** | `andare_index`: `0`, `andare_locate`: `0`, `andare_summarize`: `0`, `andare_edit`: `0` |
+| **Remote tokens saved by Andare** | **`0` tokens (`0%`)** | No local delegation occurred during the Ecco v2 build |
+| **Built-in tool calls used instead** | `22` `run_command`, `7` `write_file` turns (`23` new files / `2,929` lines), `3` `edit_file` | All authoring, edits, and build checks stayed remote |
+| **Realistic missed-savings ceiling (on this task)** | **~`1,500–3,000` tokens** | Mainly `andare_summarize` on the `12,931`-byte (`~3,233` tok) Swift JIT linker failure log (`task-1361`) and truncated git diff outputs (`17.9 KB` / `20.7 KB`), which the harness already middle-truncated |
+
+### Why It Saved `0` Tokens (Root Causes)
+1. **Greenfield multi-file creation (primary structural mismatch):** Ecco v2 created `23` brand-new files from scratch (`2,929` lines). Andare v2's MCP tools (`andare_index`, `andare_locate`, `andare_edit`) are designed for navigating and patching *existing* codebases, not scaffolding new multi-file apps.
+2. **Missing Swift support in Andare v2:** `".swift"` is not in `SUPPORTED_EXTS` (`src/andare/index.py`), and `detect_verify_command` (`src/andare/verify.py`) only auto-detects `pom.xml`, `gradlew`, and `.py`—not `Package.swift` or `scripts/build.sh`. Even the 1 Swift code edit (`LlamaRuntimeManager.swift`) could not have been indexed or build-gated by Andare as shipped.
+3. **Lazy-MCP friction vs. small log payoff:** `andare` tools are lazy-loaded (requiring schema reads before `call_mcp_tool`), and the few verbose outputs (`task-1361` linker failure, `git diff`) were already truncated by the harness—so the agent defaulted to built-in tools instead of invoking `andare_summarize`.
+
+### Takeaway & Next Upgrade
+- **Benchmark vs. reality:** Controlled MCP delegation on an existing 53-file Java repo saved **89%–98%** of remote tokens per call (`~20k+` tok avoided per large file), whereas a greenfield rewrite in an unsupported language (`Swift`) saved **0%**.
+- **To unlock real savings on Ecco v2 going forward (now that it is an existing 16-file Swift repo):**
+  1. Add `".swift"` to `SUPPORTED_EXTS` in `src/andare/index.py`.
+  2. Add `scripts/build.sh` / `Package.swift` auto-detection to `detect_verify_command` in `src/andare/verify.py`.
+
