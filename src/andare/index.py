@@ -38,6 +38,7 @@ SUPPORTED_EXTS = {
     ".go",
     ".rs",
     ".kt",
+    ".swift",
     ".sh",
     ".rb",
     ".c",
@@ -104,7 +105,7 @@ def extract_cues(lines: list[str], start_line: int, end_line: int) -> tuple[bool
     hi = min(len(lines), end_line)
     for ln in range(lo, hi + 1):
         line = lines[ln - 1]
-        if "switch (" in line or "switch(" in line or "match " in line:
+        if "switch (" in line or "switch(" in line or "match " in line or line.lstrip().startswith("switch "):
             has_switch = True
         for cmd in SLASH_CMD_RE.findall(line):
             if cmd not in seen:
@@ -129,11 +130,17 @@ DECL_MODIFIERS = (
     "public ",
     "private ",
     "protected ",
+    "internal ",
+    "fileprivate ",
+    "open ",
     "static ",
     "final ",
     "synchronized ",
     "abstract ",
     "default ",
+    "mutating ",
+    "override ",
+    "nonisolated ",
     "void ",
     "func ",
     "fn ",
@@ -147,6 +154,11 @@ def _is_declaration_line(trimmed: str) -> bool:
     if "(" not in trimmed or trimmed.startswith(("}", "//", "*")) or trimmed.startswith(CONTROL_PREFIXES):
         return False
     if trimmed.startswith(("def ", "async def ")) and trimmed.endswith(":"):
+        return True
+    if trimmed.endswith("{") and (
+        trimmed.startswith(("func ", "init("))
+        or (trimmed.startswith(DECL_MODIFIERS) and (" func " in trimmed or " init(" in trimmed))
+    ):
         return True
     return trimmed.endswith("{") and "->" not in trimmed and "=" not in trimmed and trimmed.startswith(DECL_MODIFIERS)
 
@@ -178,6 +190,7 @@ def extract_method_names(lines: list[str], start_line: int, end_line: int, limit
         if not _is_declaration_line(trimmed):
             continue
         before_paren = trimmed.split("(", 1)[0].rstrip()
+        before_paren = re.sub(r"<[^>]*>$", "", before_paren).rstrip()
         match = DECL_NAME_RE.search(before_paren)
         if not match:
             continue
@@ -220,7 +233,13 @@ def _discover_files(project_root: Path, task: str) -> list[tuple[str, Path, int]
             if fpath.suffix.lower() not in SUPPORTED_EXTS:
                 continue
             rel = fpath.relative_to(project_root).as_posix()
-            if not include_tests and (rel.startswith("src/test/") or "/src/test/" in rel):
+            is_test_path = (
+                rel.startswith(("src/test/", "Tests/"))
+                or "/src/test/" in rel
+                or "/Tests/" in rel
+                or any(part.endswith("Tests") for part in Path(rel).parts[:-1])
+            )
+            if not include_tests and is_test_path:
                 continue
             try:
                 mtime_ms = fpath.stat().st_mtime_ns // 1_000_000
@@ -233,7 +252,7 @@ def _discover_files(project_root: Path, task: str) -> list[tuple[str, Path, int]
 
 
 def _sort_discovered(items: list[tuple[str, Path, int]]) -> list[tuple[str, Path, int]]:
-    return sorted(items, key=lambda x: (0 if x[0].startswith("src/main/") else 1, x[0]))
+    return sorted(items, key=lambda x: (0 if x[0].startswith(("src/main/", "Sources/")) else 1, x[0]))
 
 
 def _try_load_cached(

@@ -14,6 +14,13 @@ def detect_verify_command(project_root: Path, rel_path: str) -> list[str] | None
         return ["mvn", "-B", "--no-transfer-progress", "test-compile"]
     if (project_root / "gradlew").is_file():
         return ["./gradlew", "-q", "compileJava"]
+    is_swift_project = (project_root / "Package.swift").is_file() or rel_path.endswith(".swift")
+    if is_swift_project:
+        if (project_root / "scripts" / "build.sh").is_file():
+            return ["bash", "scripts/build.sh"]
+        if (project_root / "Package.swift").is_file():
+            return ["swift", "build"]
+        return ["swiftc", "-typecheck", rel_path]
     if rel_path.endswith(".py"):
         return ["python3", "-m", "py_compile", rel_path]
     return None
@@ -58,12 +65,15 @@ def extract_top_errors(output: str, limit: int = 5) -> list[str]:
     for line in lines:
         lower = line.lower()
         is_compiler_err = (
-            ".java:" in lower
-            or ":[" in lower
-            or "cannot find symbol" in lower
-            or "error:" in lower
-            or "syntaxerror" in lower
-            or "indentationerror" in lower
+            (
+                ".java:" in lower
+                or ":[" in lower
+                or "cannot find symbol" in lower
+                or "error:" in lower
+                or "syntaxerror" in lower
+                or "indentationerror" in lower
+            )
+            and "warning:" not in lower
         ) or (
             line.strip().startswith(("symbol:", "location:")) and prioritized
         )

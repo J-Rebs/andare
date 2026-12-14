@@ -6,7 +6,14 @@ from pathlib import Path
 from unittest import mock
 
 from andare.edit import EditAnchor, apply_edit, extract_fenced_code, generate_code, pick_anchor, repair_code
-from andare.index import build_or_load_index, extract_cues, extract_headers, extract_method_names, format_cue_suffix
+from andare.index import (
+    _discover_files,
+    build_or_load_index,
+    extract_cues,
+    extract_headers,
+    extract_method_names,
+    format_cue_suffix,
+)
 from andare.locate import locate_target
 from andare.mcp_server import handle_request
 from andare.ollama import DEFAULT_CODER_MODEL, DEFAULT_LOCATOR_MODEL, ChatResult, strip_thinking
@@ -331,6 +338,76 @@ class PipelineTests(unittest.TestCase):
                 self.assertTrue(apply_data["verified"])
                 self.assertTrue(apply_data["applied"])
                 self.assertIn('elif cmd == "/color":', target.read_text(encoding="utf-8"))
+
+    def test_swift_cues_headers_and_discovery(self):
+        lines = [
+            "public struct WeatherService {",
+            "    public init(baseURL: URL) {",
+            "    }",
+            '    public func fetchWeather(for query: String, units: String = "f") async throws -> WeatherReport {',
+            "        switch state {",
+            "            case .loading:",
+            "                return",
+            "        }",
+            "    }",
+            "    private func decode<T: Decodable>(_ data: Data) -> T {",
+            "        fatalError()",
+            "    }",
+            "}",
+        ]
+        has_sw, cmds = extract_cues(lines, 1, len(lines))
+        self.assertTrue(has_sw)
+        self.assertEqual(cmds, [])
+        self.assertEqual(
+            extract_method_names(lines, 1, len(lines)),
+            ["init", "fetchWeather", "decode"],
+        )
+        headers = extract_headers(lines, 1, len(lines))
+        self.assertIn("public init(baseURL: URL) {", headers)
+        self.assertTrue(any("func fetchWeather" in h for h in headers))
+        self.assertTrue(any("func decode<T: Decodable>" in h for h in headers))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "swift_app"
+            (root / "Sources" / "EccoCore").mkdir(parents=True)
+            (root / "Sources" / "EccoTests").mkdir(parents=True)
+            (root / "Tests").mkdir(parents=True)
+            (root / "scripts").mkdir(parents=True)
+            (root / "Sources" / "EccoCore" / "WeatherService.swift").write_text("struct WeatherService {}\n", encoding="utf-8")
+            (root / "Sources" / "EccoTests" / "main.swift").write_text("print(1)\n", encoding="utf-8")
+            (root / "Tests" / "AppTests.swift").write_text("struct AppTests {}\n", encoding="utf-8")
+            (root / "scripts" / "build.sh").write_text("#!/usr/bin/env bash\n", encoding="utf-8")
+
+            default_rels = [r for r, _, _ in _discover_files(root, "improve weather card")]
+            self.assertEqual(default_rels, ["Sources/EccoCore/WeatherService.swift", "scripts/build.sh"])
+
+            test_rels = [r for r, _, _ in _discover_files(root, "add weather test")]
+            self.assertIn("Sources/EccoTests/main.swift", test_rels)
+            self.assertIn("Tests/AppTests.swift", test_rels)
+            self.assertEqual(test_rels[0], "Sources/EccoCore/WeatherService.swift")
+
+    def test_swift_verify_command_detection_and_error_extraction(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "swift_proj"
+            root.mkdir()
+            self.assertEqual(detect_verify_command(root, "Foo.swift"), ["swiftc", "-typecheck", "Foo.swift"])
+
+            (root / "Package.swift").write_text("// swift-tools-version: 5.9\n", encoding="utf-8")
+            self.assertEqual(detect_verify_command(root, "Sources/Foo.swift"), ["swift", "build"])
+
+            (root / "scripts").mkdir()
+            (root / "scripts" / "build.sh").write_text("#!/usr/bin/env bash\n", encoding="utf-8")
+            self.assertEqual(detect_verify_command(root, "Sources/Foo.swift"), ["bash", "scripts/build.sh"])
+
+        swiftc_out = (
+            "Sources/Foo.swift:10:9: warning: variable 'unused' was never used\n"
+            "Sources/Foo.swift:12:5: error: cannot find 'missingHelper' in scope\n"
+            "Sources/Foo.swift:15:12: error: expected '}' in struct\n"
+        )
+        errs = extract_top_errors(swiftc_out, limit=5)
+        self.assertEqual(len(errs), 2)
+        self.assertTrue(all("error:" in e for e in errs))
+        self.assertFalse(any("warning:" in e for e in errs))
 
 
 if __name__ == "__main__":
