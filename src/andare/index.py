@@ -123,6 +123,17 @@ def format_cue_suffix(has_switch: bool, commands: list[str], max_commands: int =
     return f" [{'; '.join(parts)}]" if parts else ""
 
 
+DECL_NAME_RE = re.compile(r"([A-Za-z_$][A-Za-z0-9_$]*)$")
+
+
+def _is_declaration_line(trimmed: str) -> bool:
+    if "(" not in trimmed or trimmed.startswith(CONTROL_PREFIXES) or trimmed.startswith(("//", "*")):
+        return False
+    if trimmed.startswith(("def ", "async def ")) and trimmed.endswith(":"):
+        return True
+    return trimmed.endswith("{") and "->" not in trimmed and "=" not in trimmed
+
+
 def extract_headers(lines: list[str], start_line: int, end_line: int, limit: int = 4) -> list[str]:
     """Extract up to `limit` declaration/method headers from a 1-based inclusive line range."""
     headers: list[str] = []
@@ -130,15 +141,36 @@ def extract_headers(lines: list[str], start_line: int, end_line: int, limit: int
     hi = min(len(lines), end_line)
     for ln in range(lo, hi + 1):
         trimmed = lines[ln - 1].strip()
-        if "(" not in trimmed or ("{" not in trimmed and ":" not in trimmed):
-            continue
-        if trimmed.startswith(CONTROL_PREFIXES):
+        if not _is_declaration_line(trimmed):
             continue
         snippet = trimmed if len(trimmed) <= 60 else trimmed[:57] + "..."
         headers.append(snippet)
         if len(headers) >= limit:
             break
     return headers
+
+
+def extract_method_names(lines: list[str], start_line: int, end_line: int, limit: int = 10) -> list[str]:
+    """Extract up to `limit` unique bare method/function names from a 1-based line range."""
+    names: list[str] = []
+    seen: set[str] = set()
+    lo = max(1, start_line)
+    hi = min(len(lines), end_line)
+    for ln in range(lo, hi + 1):
+        trimmed = lines[ln - 1].strip()
+        if not _is_declaration_line(trimmed):
+            continue
+        before_paren = trimmed.split("(", 1)[0].rstrip()
+        match = DECL_NAME_RE.search(before_paren)
+        if not match:
+            continue
+        name = match.group(1)
+        if name not in seen:
+            seen.add(name)
+            names.append(name)
+            if len(names) >= limit:
+                break
+    return names
 
 
 def safe_name(name: str) -> str:

@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
-from .index import IndexedFile, extract_cues, extract_headers, format_cue_suffix
+from .index import IndexedFile, extract_cues, extract_headers, extract_method_names, format_cue_suffix
 from .ollama import OllamaClient, enum_schema, parse_json_relaxed
 
 SUB_WINDOW_LINES = 75
@@ -151,8 +151,8 @@ def _pick_chunk(
     ranges = [f"L{c.start_line}-L{c.end_line}" for c in file.chunks]
     bullets = []
     for c in file.chunks:
-        headers = extract_headers(lines, c.start_line, c.end_line, limit=16)
-        method_tag = f"[methods: {'; '.join(headers)}] " if headers else ""
+        names = extract_method_names(lines, c.start_line, c.end_line, limit=10)
+        method_tag = f"({', '.join(names)}) " if names else ""
         bullets.append(f"- L{c.start_line}-L{c.end_line}: {method_tag}{c.summary}")
     res = client.chat(
         locator_model,

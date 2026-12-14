@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 
 from andare.edit import EditAnchor, apply_edit, extract_fenced_code, generate_code, pick_anchor, repair_code
-from andare.index import build_or_load_index, extract_cues, extract_headers, format_cue_suffix
+from andare.index import build_or_load_index, extract_cues, extract_headers, extract_method_names, format_cue_suffix
 from andare.locate import locate_target
 from andare.ollama import ChatResult, strip_thinking
 from andare.verify import detect_verify_command, extract_top_errors, format_unified_diff, verify_candidate
@@ -51,18 +51,21 @@ class PipelineTests(unittest.TestCase):
         lines = [
             "    private boolean handleCommand(String command) {",
             "        if (command.isEmpty()) {",
+            '        out.println("label: value");',
             "        switch (command) {",
             '            case "/help" -> printHelp();',
+            '            case "/x" -> {',
             '            case "/clear", "/cls" -> clear();',
             "        }",
         ]
         has_sw, cmds = extract_cues(lines, 1, len(lines))
         self.assertTrue(has_sw)
-        self.assertEqual(cmds, ["/help", "/clear", "/cls"])
-        self.assertEqual(format_cue_suffix(has_sw, cmds), " [switch; commands: /help, /clear, /cls]")
+        self.assertEqual(cmds, ["/help", "/x", "/clear", "/cls"])
+        self.assertEqual(format_cue_suffix(has_sw, cmds), " [switch; commands: /help, /x, /clear, /cls]")
 
         headers = extract_headers(lines, 1, len(lines))
         self.assertEqual(headers, ["private boolean handleCommand(String command) {"])
+        self.assertEqual(extract_method_names(lines, 1, len(lines)), ["handleCommand"])
 
     def test_index_caches_by_mtime(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -127,9 +130,8 @@ class PipelineTests(unittest.TestCase):
             self.assertEqual(win.rel_path, "src/main/java/com/acme/ChatCli.java")
             self.assertGreater(win.start_line, 180)
             self.assertLessEqual(win.end_line - win.start_line + 1, 75)
-            # Confirm pick-chunk includes deterministic [methods: ...] and zoom-window uses Sub-windows
-            self.assertIn("[methods:", seen_prompts[-2])
-            self.assertIn("handleCommand(", seen_prompts[-2])
+            # Confirm pick-chunk includes compact bare method names and zoom-window uses Sub-windows
+            self.assertIn("handleCommand", seen_prompts[-2])
             self.assertIn("Sub-windows:", seen_prompts[-1])
             self.assertNotIn("helper185()", seen_prompts[-1])
 
