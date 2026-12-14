@@ -22,14 +22,15 @@ A chronological benchmark log tracking local model accuracy, latency, token thro
 | **`Phi-4-Mini` only** (`phi4-mini:latest`) | `/color` | 24.0s | 25.0–29.1 tok/s | Missed (`ToolPlugin.java L1-L30`) | **FAIL (0/2)** | Missed `pick-dir` (`tools/plugin`), anchored `INSERT_BEFORE L1` (above `package`), emitted legacy `case "/color": out.println(...)` with no ANSI codes. |
 | **`LFM2-2.6B` only** (`hf.co/LiquidAI/LFM2-2.6B-GGUF:Q4_K_M`) | `/color` | 30.2s | 23.1–34.9 tok/s | Missed (`LocalRuntime.java L1-L29`) | **FAIL (0/2)** | Missed `pick-dir` (`runtime`), anchored outside `interface` (`startLine: 31`), invented `out.readLine(...)`, used invalid `\e` Java escapes (`\e[32m`, `\e[02M`). |
 | **`LFM3-1.7B` only** (`hf.co/LiquidAI/LFM3-1.7B-GGUF:Q4_K_M`) | `/color` | 27.3s | 40.9–55.2 tok/s | Missed (`L1-L75` fallback) | **Aborted (empty)** | Every call hit token cap (`48`/`64`/`512` tok) with empty `content` because Ollama enabled `thinking` without `"think": false`. |
+| **`Gemma-3-4B` only** (`gemma3:4b`, 3.4 GB) | `/color` | 86.6s | 22.0–31.3 tok/s | **`ChatCli.java L951-L1025`** | **FAIL (0/2)** | Routing & anchor (`INSERT_AFTER L968`) were 100% accurate, but `generate_code` & `repair` copied line-numbered existing cases (` 968: ...`) until hitting the 512-tok cap. |
 
 ### Key Findings
-1. **`Ministral-3-3B` solo is currently the strongest 8 GB setup in v2 (`28.5s`, 1st-shot pass):** Once v2 removed JSON string code escaping and split editing into `pick_anchor` + raw fenced code, `Ministral-3-3B` handled *both* enum routing and Java code generation better than dedicated `Qwen2.5-Coder-3B` handled routing—with zero model swaps.
-2. **Routing accuracy dominates total reliability:** All 4 single-model failures (`Qwen`, `Phi-4-Mini`, `LFM2-2.6B`, `LFM3-1.7B`) failed during `locate` before code quality even mattered (`pick-dir` or `pick-chunk` missed `ChatCli.java L901-L1100`).
+1. **Best setup so far — `Ministral-3-3B` solo (`28.5s`, 1st-shot pass) or `Ministral-3-3B` + `Qwen2.5-Coder-3B` (`29.0s`, 1st-shot pass):** Once v2 removed JSON string code escaping and split editing into `pick_anchor` + raw fenced code, `Ministral-3-3B` handled *both* enum routing and clean Java code generation solo—matching `Ministral + Qwen` with zero model swaps.
+2. **Routing accuracy separates the field:** `Ministral-3-3B` and `Gemma-3-4B` both achieved 100% locate accuracy (`ChatCli.java L901-L1100` → `L951-L1025`), whereas `Qwen2.5-Coder-3B`, `Phi-4-Mini`, `LFM2-2.6B`, and `LFM3-1.7B` all missed `pick-dir` or `pick-chunk` on `/color`.
 3. **Thinking-capable models need explicit `"think": false`:** `LFM3-1.7B` runs fast (`41–55 tok/s`) but burns short `max_tokens` budgets inside Ollama's `message.thinking` field unless `"think": false` is sent in `/api/chat`.
+4. **`Gemma-3-4B` routing vs. line-number echo:** `Gemma-3-4B` locates accurately and picks valid anchors, but needs stronger prompting/stripping against echoing numbered lines (`968: ...`) in raw code turns—and runs ~3x slower (`86.6s`) when hitting `512`-token loops.
 
 ### Next Experiments Queue
-- **`gemma4:e4b`** (~2.5 GB, PLE ~4B effective params, native agentic/structured support) solo for locator + coder.
-- **`gemma4:e2b`** (~1.5 GB, PLE ~2.3B effective params) solo for locator + coder speed comparison.
-- **`gemma3:4b`** as dense 4B baseline on 8 GB RAM.
-- **`LFM3-1.7B`** re-test after adding an optional `"think": false` flag in `src/andare/ollama.py`.
+- **`gemma4:e4b`** (~6.6 GB download, PLE ~4B effective params, native agentic/structured support) solo — requires freeing disk space from older unused Ollama models first (`6.6 GiB` currently free on `/`).
+- **`gemma4:e2b`** (~4.6 GB download, PLE ~2.3B effective params) solo for speed/accuracy vs `gemma3:4b` and `Ministral-3-3B`.
+- **`LFM3-1.7B`** re-test after adding `"think": false` in `src/andare/ollama.py`.
