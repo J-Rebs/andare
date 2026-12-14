@@ -11,7 +11,7 @@ from dataclasses import dataclass
 DEFAULT_BASE_URL = os.environ.get("OLLAMA_HOST", "http://localhost:11434")
 DEFAULT_SCOUT_MODEL = "hf.co/LiquidAI/LFM2.5-1.2B-Instruct-GGUF:Q4_K_M"
 DEFAULT_LOCATOR_MODEL = "hf.co/mistralai/Ministral-3-3B-Instruct-2512-GGUF:Q4_K_M"
-DEFAULT_CODER_MODEL = "qwen2.5-coder:3b"
+DEFAULT_CODER_MODEL = DEFAULT_LOCATOR_MODEL
 
 
 @dataclass(frozen=True)
@@ -101,6 +101,7 @@ class OllamaClient:
             "model": model,
             "messages": messages,
             "stream": False,
+            "keep_alive": "15m",
             "options": {
                 "num_ctx": 4096,
                 "temperature": temperature,

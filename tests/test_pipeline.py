@@ -3,11 +3,14 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from andare.edit import EditAnchor, apply_edit, extract_fenced_code, generate_code, pick_anchor, repair_code
 from andare.index import build_or_load_index, extract_cues, extract_headers, extract_method_names, format_cue_suffix
 from andare.locate import locate_target
-from andare.ollama import ChatResult, strip_thinking
+from andare.mcp_server import handle_request
+from andare.ollama import DEFAULT_CODER_MODEL, DEFAULT_LOCATOR_MODEL, ChatResult, strip_thinking
+from andare.summarize import clip_for_summary
 from andare.verify import detect_verify_command, extract_top_errors, format_unified_diff, verify_candidate
 
 
@@ -227,6 +230,107 @@ class PipelineTests(unittest.TestCase):
         self.assertFalse(any("COMPILATION ERROR" in e for e in errs))
         self.assertFalse(any("Failed to execute goal" in e for e in errs))
         self.assertFalse(any("-> [Help" in e for e in errs))
+
+    def test_default_coder_uses_locator_single_model(self):
+        self.assertEqual(DEFAULT_CODER_MODEL, DEFAULT_LOCATOR_MODEL)
+
+    def test_clip_for_summary_preserves_head_and_tail(self):
+        big = ("H" * 5000) + ("M" * 6000) + ("T" * 5000)
+        clipped = clip_for_summary(big, max_chars=12000)
+        self.assertIn("... [truncated] ...", clipped)
+        self.assertTrue(clipped.startswith("H" * 4000))
+        self.assertTrue(clipped.endswith("T" * 5000))
+
+    def test_mcp_protocol_initialize_list_and_calls(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "mcp_repo"
+            cache = Path(tmp) / "mcp_cache"
+            root.mkdir()
+            target = root / "app.py"
+            original = 'def run(cmd):\n    if cmd == "/help":\n        print("help")\n'
+            target.write_text(original, encoding="utf-8")
+
+            def respond(idx, model, messages, schema):
+                sys_msg = messages[0]["content"]
+                if "Summarize what this code chunk" in sys_msg:
+                    return json.dumps({"summary": "CLI command handler."})
+                if "Summarize the input into 3-5" in sys_msg:
+                    return "<think>ok</think>- Tests run: 10, Failures: 0\n- BUILD SUCCESS"
+                if schema and "action" in schema.get("properties", {}):
+                    return json.dumps({"action": "INSERT_AFTER", "startLine": 3, "endLine": 3})
+                return '```python\n    elif cmd == "/color":\n        print("green")\n```'
+
+            client = FakeClient(respond)
+            with mock.patch("andare.index.default_cache_base", return_value=cache):
+                init = handle_request(
+                    {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2024-11-05"}},
+                    client,
+                    log=lambda _: None,
+                )
+                self.assertEqual(init["result"]["serverInfo"]["name"], "andare")
+                self.assertIsNone(handle_request({"jsonrpc": "2.0", "method": "notifications/initialized"}, client))
+
+                listed = handle_request({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}, client)
+                tool_names = [t["name"] for t in listed["result"]["tools"]]
+                self.assertEqual(tool_names, ["andare_index", "andare_locate", "andare_summarize", "andare_edit"])
+
+                loc_resp = handle_request(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 3,
+                        "method": "tools/call",
+                        "params": {"name": "andare_locate", "arguments": {"project": str(root), "query": "run cmd"}},
+                    },
+                    client,
+                    log=lambda _: None,
+                )
+                self.assertFalse(loc_resp["result"]["isError"])
+                loc_data = json.loads(loc_resp["result"]["content"][0]["text"])
+                self.assertEqual(loc_data["relPath"], "app.py")
+                self.assertIn("def run(cmd):", loc_data["code"])
+
+                sum_resp = handle_request(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 4,
+                        "method": "tools/call",
+                        "params": {"name": "andare_summarize", "arguments": {"text": "Tests run: 10, Failures: 0\nBUILD SUCCESS"}},
+                    },
+                    client,
+                    log=lambda _: None,
+                )
+                sum_data = json.loads(sum_resp["result"]["content"][0]["text"])
+                self.assertIn("Tests run: 10", sum_data["summary"])
+
+                dry_resp = handle_request(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 5,
+                        "method": "tools/call",
+                        "params": {"name": "andare_edit", "arguments": {"project": str(root), "task": "Add /color", "apply": False}},
+                    },
+                    client,
+                    log=lambda _: None,
+                )
+                dry_data = json.loads(dry_resp["result"]["content"][0]["text"])
+                self.assertTrue(dry_data["verified"], dry_data)
+                self.assertFalse(dry_data["applied"])
+                self.assertEqual(target.read_text(encoding="utf-8"), original)
+
+                apply_resp = handle_request(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 6,
+                        "method": "tools/call",
+                        "params": {"name": "andare_edit", "arguments": {"project": str(root), "task": "Add /color", "apply": True}},
+                    },
+                    client,
+                    log=lambda _: None,
+                )
+                apply_data = json.loads(apply_resp["result"]["content"][0]["text"])
+                self.assertTrue(apply_data["verified"])
+                self.assertTrue(apply_data["applied"])
+                self.assertIn('elif cmd == "/color":', target.read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

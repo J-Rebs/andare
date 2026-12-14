@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import shlex
 import sys
 from pathlib import Path
@@ -11,12 +12,14 @@ from . import __version__
 from .edit import apply_edit, generate_code, pick_anchor, repair_code
 from .index import build_or_load_index, project_cache_dir
 from .locate import locate_target
+from .mcp_server import serve_stdio
 from .ollama import (
     DEFAULT_CODER_MODEL,
     DEFAULT_LOCATOR_MODEL,
     DEFAULT_SCOUT_MODEL,
     OllamaClient,
 )
+from .summarize import summarize_text
 from .verify import detect_verify_command, format_unified_diff, verify_candidate
 
 
@@ -41,6 +44,56 @@ def cmd_index(args: argparse.Namespace) -> int:
     indexed = build_or_load_index(project_root, client, args.scout)
     print(f"Indexed {len(indexed)} files -> {project_cache_dir(project_root) / 'repo-index.txt'}")
     return 0
+
+
+def cmd_locate(args: argparse.Namespace) -> int:
+    project_root = Path(args.project).resolve()
+    client = OllamaClient()
+    log = (lambda msg: print(msg, file=sys.stderr, flush=True)) if args.json else print
+    trace = [
+        "# Andare v2 Locate Trace",
+        f"- Project: `{project_root}`",
+        f"- Query: {args.query}",
+        "",
+    ]
+    indexed = build_or_load_index(project_root, client, args.scout, task=args.query, log=log)
+    target = locate_target(args.query, indexed, client, args.locator, trace, log=log)
+    source = target.path.read_text(encoding="utf-8", errors="replace")
+    lines = _read_lines(source)
+    lo = max(1, target.start_line)
+    hi = min(len(lines), target.end_line)
+    _write_trace(project_root, trace)
+
+    if args.json:
+        payload: dict[str, object] = {
+            "relPath": target.rel_path,
+            "startLine": lo,
+            "endLine": hi,
+            "totalLines": len(lines),
+        }
+        if args.with_code:
+            payload["code"] = "\n".join(f"{ln:4d}: {lines[ln - 1]}" for ln in range(lo, hi + 1))
+        print(json.dumps(payload, indent=2))
+    else:
+        print(f"{target.rel_path}:L{lo}-L{hi}")
+        if args.with_code:
+            print("\n".join(f"{ln:4d}: {lines[ln - 1]}" for ln in range(lo, hi + 1)))
+    return 0
+
+
+def cmd_summarize(args: argparse.Namespace) -> int:
+    raw = (
+        Path(args.file).read_text(encoding="utf-8", errors="replace")
+        if args.file
+        else sys.stdin.read()
+    )
+    client = OllamaClient()
+    print(summarize_text(raw, client, model=args.model, focus=args.focus or ""))
+    return 0
+
+
+def cmd_mcp(args: argparse.Namespace) -> int:
+    return serve_stdio()
 
 
 def cmd_walk(args: argparse.Namespace) -> int:
@@ -179,6 +232,24 @@ def build_parser() -> argparse.ArgumentParser:
     p_idx.add_argument("--project", default=".", help="Target repository root")
     p_idx.add_argument("--scout", default=DEFAULT_SCOUT_MODEL, help="Scout summarization model")
     p_idx.set_defaults(func=cmd_index)
+
+    p_loc = sub.add_parser("locate", help="Locate target file and <=75-line window for a query")
+    p_loc.add_argument("query", help="What to find in the codebase")
+    p_loc.add_argument("--project", default=".", help="Target repository root")
+    p_loc.add_argument("--scout", default=DEFAULT_SCOUT_MODEL, help="Scout summarization model")
+    p_loc.add_argument("--locator", default=DEFAULT_LOCATOR_MODEL, help="Locator enum selection model")
+    p_loc.add_argument("--json", action="store_true", help="Print JSON only to stdout")
+    p_loc.add_argument("--with-code", action="store_true", help="Include numbered code snippet")
+    p_loc.set_defaults(func=cmd_locate)
+
+    p_sum = sub.add_parser("summarize", help="Summarize stdin or a file into 3-5 concise bullets")
+    p_sum.add_argument("--file", default=None, help="File path to summarize (reads stdin if omitted)")
+    p_sum.add_argument("--model", default=DEFAULT_SCOUT_MODEL, help="Summarizer model")
+    p_sum.add_argument("--focus", default="", help="Optional summary focus")
+    p_sum.set_defaults(func=cmd_summarize)
+
+    p_mcp = sub.add_parser("mcp", help="Run JSON-RPC 2.0 MCP stdio server")
+    p_mcp.set_defaults(func=cmd_mcp)
 
     p_walk = sub.add_parser("walk", help="Locate relevant code and explain it without editing")
     p_walk.add_argument("question", help="Question about the codebase")

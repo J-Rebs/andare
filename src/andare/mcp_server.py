@@ -1,0 +1,307 @@
+"""Stdlib-only JSON-RPC 2.0 MCP stdio server for delegating tasks to Andare."""
+
+from __future__ import annotations
+
+import json
+import shlex
+import sys
+from pathlib import Path
+from typing import Any, Callable
+
+from . import __version__
+from .edit import apply_edit, generate_code, pick_anchor, repair_code
+from .index import build_or_load_index, project_cache_dir
+from .locate import locate_target
+from .ollama import DEFAULT_CODER_MODEL, DEFAULT_LOCATOR_MODEL, DEFAULT_SCOUT_MODEL, OllamaClient
+from .summarize import summarize_text
+from .verify import detect_verify_command, format_unified_diff, verify_candidate
+
+TOOL_DEFINITIONS: list[dict[str, Any]] = [
+    {
+        "name": "andare_index",
+        "description": "Build or refresh Andare's mtime-cached progressive repo index for a project.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "project": {"type": "string", "description": "Absolute path to target repository root"},
+                "scout": {"type": "string", "description": "Optional Ollama scout model ID"},
+            },
+            "required": ["project"],
+        },
+    },
+    {
+        "name": "andare_locate",
+        "description": "Locate the target file and <=75-line window matching a natural-language query using cached compaction + enum zoom, saving remote file-reading tokens.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "project": {"type": "string", "description": "Absolute path to target repository root"},
+                "query": {"type": "string", "description": "What to find in the codebase"},
+                "withCode": {"type": "boolean", "description": "Include numbered lines for the located window (default true)"},
+                "locator": {"type": "string", "description": "Optional Ollama locator model ID"},
+                "scout": {"type": "string", "description": "Optional Ollama scout model ID"},
+            },
+            "required": ["project", "query"],
+        },
+    },
+    {
+        "name": "andare_summarize",
+        "description": "Compress verbose build logs, test output, or diffs into 3-5 concise bullets via a tiny local model.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "text": {"type": "string", "description": "Raw text to summarize (provide text or filePath)"},
+                "filePath": {"type": "string", "description": "Path to file/log to summarize"},
+                "focus": {"type": "string", "description": "Optional focus, e.g. 'test counts, failures, and build status'"},
+                "model": {"type": "string", "description": "Optional Ollama summarizer model ID"},
+            },
+        },
+    },
+    {
+        "name": "andare_edit",
+        "description": "Locate, generate a non-destructive edit locally, verify with the project's real build gate, and return the unified diff (applies only when apply=true).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "project": {"type": "string", "description": "Absolute path to target repository root"},
+                "task": {"type": "string", "description": "Single-file coding task to perform"},
+                "apply": {"type": "boolean", "description": "Write verified edit to disk (default false)"},
+                "locator": {"type": "string", "description": "Optional Ollama locator model ID"},
+                "coder": {"type": "string", "description": "Optional Ollama coder model ID"},
+                "scout": {"type": "string", "description": "Optional Ollama scout model ID"},
+                "verifyCmd": {"type": "string", "description": "Optional build check command override"},
+                "noVerify": {"type": "boolean", "description": "Skip compile verification (default false)"},
+            },
+            "required": ["project", "task"],
+        },
+    },
+]
+
+
+def _stderr_log(msg: str) -> None:
+    print(msg, file=sys.stderr, flush=True)
+
+
+def _read_lines(text: str) -> list[str]:
+    norm = text.replace("\r\n", "\n")
+    if norm.endswith("\n"):
+        norm = norm[:-1]
+    return norm.split("\n") if norm else []
+
+
+def _format_numbered(lines: list[str], start_line: int, end_line: int) -> str:
+    lo = max(1, start_line)
+    hi = min(len(lines), end_line)
+    return "\n".join(f"{ln:4d}: {lines[ln - 1]}" for ln in range(lo, hi + 1))
+
+
+def _call_andare_index(args: dict[str, Any], client: OllamaClient, log: Callable[[str], None]) -> dict[str, Any]:
+    project_root = Path(args["project"]).resolve()
+    scout = args.get("scout") or DEFAULT_SCOUT_MODEL
+    indexed = build_or_load_index(project_root, client, scout, log=log)
+    return {
+        "indexedFiles": len(indexed),
+        "repoIndexPath": str(project_cache_dir(project_root) / "repo-index.txt"),
+    }
+
+
+def _call_andare_locate(args: dict[str, Any], client: OllamaClient, log: Callable[[str], None]) -> dict[str, Any]:
+    project_root = Path(args["project"]).resolve()
+    query = str(args["query"])
+    with_code = bool(args.get("withCode", True))
+    scout = args.get("scout") or DEFAULT_SCOUT_MODEL
+    locator = args.get("locator") or DEFAULT_LOCATOR_MODEL
+    trace: list[str] = []
+
+    indexed = build_or_load_index(project_root, client, scout, task=query, log=log)
+    target = locate_target(query, indexed, client, locator, trace, log=log)
+    source = target.path.read_text(encoding="utf-8", errors="replace")
+    lines = _read_lines(source)
+
+    out: dict[str, Any] = {
+        "relPath": target.rel_path,
+        "startLine": target.start_line,
+        "endLine": target.end_line,
+        "totalLines": len(lines),
+    }
+    if with_code:
+        out["code"] = _format_numbered(lines, target.start_line, target.end_line)
+    return out
+
+
+def _call_andare_summarize(args: dict[str, Any], client: OllamaClient) -> dict[str, Any]:
+    if args.get("text") is not None:
+        raw = str(args["text"])
+    elif args.get("filePath"):
+        raw = Path(str(args["filePath"])).read_text(encoding="utf-8", errors="replace")
+    else:
+        raise ValueError("Provide either 'text' or 'filePath'.")
+    model = args.get("model") or DEFAULT_SCOUT_MODEL
+    focus = str(args.get("focus") or "")
+    summary = summarize_text(raw, client, model=model, focus=focus)
+    return {
+        "summary": summary,
+        "inputChars": len(raw),
+        "outputChars": len(summary),
+    }
+
+
+def _call_andare_edit(args: dict[str, Any], client: OllamaClient, log: Callable[[str], None]) -> dict[str, Any]:
+    project_root = Path(args["project"]).resolve()
+    task = str(args["task"])
+    apply_now = bool(args.get("apply", False))
+    scout = args.get("scout") or DEFAULT_SCOUT_MODEL
+    locator = args.get("locator") or DEFAULT_LOCATOR_MODEL
+    coder = args.get("coder") or DEFAULT_CODER_MODEL
+    no_verify = bool(args.get("noVerify", False))
+    verify_override = args.get("verifyCmd")
+    trace: list[str] = []
+
+    indexed = build_or_load_index(project_root, client, scout, task=task, log=log)
+    target = locate_target(task, indexed, client, locator, trace, log=log)
+    original = target.path.read_text(encoding="utf-8", errors="replace")
+    lines = _read_lines(original)
+
+    anchor = pick_anchor(task, target, lines, client, coder, trace, log=log)
+    code = generate_code(task, target, lines, anchor, client, coder, trace, log=log)
+    if not code.strip():
+        return {
+            "verified": False,
+            "applied": False,
+            "relPath": target.rel_path,
+            "startLine": target.start_line,
+            "endLine": target.end_line,
+            "diff": "",
+            "errors": ["Empty code output from coder."],
+        }
+
+    candidate = apply_edit(original, anchor, code)
+    verify_cmd: list[str] | None = None
+    if not no_verify:
+        verify_cmd = shlex.split(verify_override) if verify_override else detect_verify_command(project_root, target.rel_path)
+
+    ok, errors = verify_candidate(project_root, target.path, original, candidate, verify_cmd)
+    if not ok:
+        repaired = repair_code(task, target, lines, anchor, code, errors, client, coder, trace, log=log)
+        if repaired.strip():
+            candidate = apply_edit(original, anchor, repaired)
+            ok, errors = verify_candidate(project_root, target.path, original, candidate, verify_cmd)
+
+    diff_text = format_unified_diff(target.rel_path, original, candidate) if ok else ""
+    applied = False
+    if ok and apply_now:
+        target.path.write_text(candidate, encoding="utf-8")
+        applied = True
+
+    return {
+        "verified": ok,
+        "applied": applied,
+        "relPath": target.rel_path,
+        "startLine": target.start_line,
+        "endLine": target.end_line,
+        "diff": diff_text,
+        "errors": errors,
+    }
+
+
+def dispatch_tool(
+    name: str,
+    arguments: dict[str, Any],
+    client: OllamaClient,
+    log: Callable[[str], None] = _stderr_log,
+) -> dict[str, Any]:
+    if name == "andare_index":
+        return _call_andare_index(arguments, client, log)
+    if name == "andare_locate":
+        return _call_andare_locate(arguments, client, log)
+    if name == "andare_summarize":
+        return _call_andare_summarize(arguments, client)
+    if name == "andare_edit":
+        return _call_andare_edit(arguments, client, log)
+    raise ValueError(f"Unknown tool: {name}")
+
+
+def handle_request(
+    msg: dict[str, Any],
+    client: OllamaClient,
+    log: Callable[[str], None] = _stderr_log,
+) -> dict[str, Any] | None:
+    """Handle one parsed JSON-RPC 2.0 MCP message; return None for notifications."""
+    if "id" not in msg or msg.get("id") is None:
+        return None
+    req_id = msg["id"]
+    method = msg.get("method", "")
+    params = msg.get("params") or {}
+
+    try:
+        if method == "initialize":
+            proto = params.get("protocolVersion") or "2024-11-05"
+            result: Any = {
+                "protocolVersion": proto,
+                "capabilities": {"tools": {}},
+                "serverInfo": {"name": "andare", "version": __version__},
+            }
+        elif method == "ping":
+            result = {}
+        elif method == "tools/list":
+            result = {"tools": TOOL_DEFINITIONS}
+        elif method == "tools/call":
+            tool_name = params.get("name", "")
+            tool_args = params.get("arguments") or {}
+            try:
+                payload = dispatch_tool(tool_name, tool_args, client, log=log)
+                result = {
+                    "content": [{"type": "text", "text": json.dumps(payload, indent=2)}],
+                    "isError": False,
+                }
+            except Exception as exc:
+                result = {
+                    "content": [{"type": "text", "text": f"Error: {exc}"}],
+                    "isError": True,
+                }
+        else:
+            return {
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "error": {"code": -32601, "message": f"Method not found: {method}"},
+            }
+        return {"jsonrpc": "2.0", "id": req_id, "result": result}
+    except Exception as exc:
+        return {
+            "jsonrpc": "2.0",
+            "id": req_id,
+            "error": {"code": -32603, "message": str(exc)},
+        }
+
+
+def serve_stdio(
+    client: OllamaClient | None = None,
+    stdin: Any = None,
+    stdout: Any = None,
+) -> int:
+    """Run newline-delimited JSON-RPC 2.0 MCP loop on stdio."""
+    active_client = client if client is not None else OllamaClient()
+    in_stream = stdin if stdin is not None else sys.stdin
+    out_stream = stdout if stdout is not None else sys.stdout
+
+    for raw_line in in_stream:
+        line = raw_line.strip()
+        if not line:
+            continue
+        try:
+            msg = json.loads(line)
+        except json.JSONDecodeError as exc:
+            err_resp = {
+                "jsonrpc": "2.0",
+                "id": None,
+                "error": {"code": -32700, "message": f"Parse error: {exc}"},
+            }
+            out_stream.write(json.dumps(err_resp) + "\n")
+            out_stream.flush()
+            continue
+
+        resp = handle_request(msg, active_client, log=_stderr_log)
+        if resp is not None:
+            out_stream.write(json.dumps(resp) + "\n")
+            out_stream.flush()
+    return 0

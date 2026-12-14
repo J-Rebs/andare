@@ -34,3 +34,24 @@ A chronological benchmark log tracking local model accuracy, latency, token thro
 - **`gemma4:e4b`** (~6.6 GB download, PLE ~4B effective params, native agentic/structured support) solo — requires freeing disk space from older unused Ollama models first (`6.6 GiB` currently free on `/`).
 - **`gemma4:e2b`** (~4.6 GB download, PLE ~2.3B effective params) solo for speed/accuracy vs `gemma3:4b` and `Ministral-3-3B`.
 - **`LFM3-1.7B`** re-test after adding `"think": false` in `src/andare/ollama.py`.
+
+---
+
+## 2026-12-14 — Remote-to-Local Delegation Token Savings (`andare mcp`) `[blog-topic]`
+
+- **Architecture tested**: Stdlib Python JSON-RPC 2.0 MCP stdio server (`./andare mcp`, registered in `~/.gemini/config/mcp_config.json`) exposing `andare_index`, `andare_locate`, `andare_summarize`, and `andare_edit`. Defaults updated to `Ministral-3-3B` solo (`DEFAULT_CODER_MODEL = DEFAULT_LOCATOR_MODEL`) with `"keep_alive": "15m"` so Metal GPU memory stays warm across calls.
+- **Session measured**: Single live `./andare mcp` subprocess running 4 sequential calls against `/tmp/ecco-v2-test` (`53` cached Java files, `0` scout calls, `47s` total). Token estimates use `chars / 4`.
+
+### Measured Token & Latency Table
+
+| MCP Tool / Workflow | Baseline Without Andare | MCP Payload Returned | Est. Remote Token Reduction | Wall Time | Accuracy / Verification |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **`andare_locate` (1st call)** (`"Where are slash commands parsed and dispatched?"`) | `86,952` chars (`~21,738` tok full `ChatCli.java`; `34,635` chars / `~8,659` tok for 1st 800 lines, which still misses L962) | `3,924` chars (`~981` tok incl. 75-line numbered window) | **95.5%** vs full file (**88.7%** vs 1 chunk) | `11.38s` | **HIT:** exact `ChatCli.java L951-L1025` (`handleCommand`) |
+| **`andare_locate` (2nd call, warm)** (`"Where is /help printed?"`) | `86,952` chars (`~21,738` tok) | `4,249` chars (`~1,062` tok) | **95.1%** | `7.44s` *(35% faster warm)* | **MISS:** picked `L666-L740` instead of `printHelp` (`L1801+`) — shows locate works best when cue words (`slash command`) match tags (`[switch; commands:]`) |
+| **`andare_summarize`** (`mvn test` log: 65/65 passing) | `4,587` chars (`70` lines, `~1,147` tok) | `277` chars (`~69` tok; 4 bullets) | **94.0%** | `4.75s` | Captured pass status & 2.19s build time cleanly (`LFM2.5-1.2B` omitted exact test count `65`) |
+| **`andare_edit` (`apply: false`)** (`/color` command, `Ministral-3-3B` solo warm) | `86,952` chars (`~21,738` tok to read `ChatCli.java` directly) | `1,419` chars (`~355` tok diff + metadata) | **98.4%** | `23.45s` | **VERIFIED:** `mvn -B test-compile` passed on 1st shot (`0` repair turns), file left clean |
+
+### Practical Takeaways for Remote-to-Local Delegation
+1. **Where the real token savings are:** Returning a 75-line located window (`~981` tok), 4-bullet build summary (`~69` tok), or verified 19-line unified diff (`~355` tok) instead of full 1,890-line Java files or raw Maven logs consistently cuts remote context ingestion by **89%–98%** for ~5–23s of free local compute.
+2. **Where to stay cautious:** `andare_locate` is reliable when symbol/cue words appear in `.toc.txt` (`"slash commands"` -> `L951-L1025`), but secondary queries (`"Where is /help printed?"`) can still misroute; and `LFM2.5-1.2B` summarization compresses logs aggressively but can drop specific integers unless regex-extracted or verified.
+
