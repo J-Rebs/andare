@@ -8,7 +8,7 @@ from andare.edit import EditAnchor, apply_edit, extract_fenced_code, generate_co
 from andare.index import build_or_load_index, extract_cues, extract_headers, format_cue_suffix
 from andare.locate import locate_target
 from andare.ollama import ChatResult, strip_thinking
-from andare.verify import detect_verify_command, format_unified_diff, verify_candidate
+from andare.verify import detect_verify_command, extract_top_errors, format_unified_diff, verify_candidate
 
 
 class FakeClient:
@@ -194,6 +194,24 @@ class PipelineTests(unittest.TestCase):
             self.assertEqual(target.read_text(encoding="utf-8"), original)
             diff = format_unified_diff("app.py", original, good_candidate)
             self.assertIn('+    elif cmd == "/delight":', diff)
+
+    def test_extract_top_errors_filters_maven_boilerplate(self):
+        mvn_out = (
+            "[INFO] Scanning for projects...\n"
+            "[ERROR] COMPILATION ERROR : \n"
+            "[INFO] -------------------------------------------------------------\n"
+            "[ERROR] /tmp/ChatCli.java:[970,22] illegal escape character\n"
+            "[ERROR] /tmp/ChatCli.java:[971,22] cannot find symbol\n"
+            "  symbol:   method printSurprise()\n"
+            "  location: class com.ecco.ChatCli\n"
+            "[ERROR] Failed to execute goal org.apache.maven.plugins:maven-compiler-plugin:3.13.0:compile\n"
+            "[ERROR] -> [Help 1]\n"
+        )
+        errs = extract_top_errors(mvn_out, limit=5)
+        self.assertEqual(errs[0], "[ERROR] /tmp/ChatCli.java:[970,22] illegal escape character")
+        self.assertFalse(any("COMPILATION ERROR" in e for e in errs))
+        self.assertFalse(any("Failed to execute goal" in e for e in errs))
+        self.assertFalse(any("-> [Help" in e for e in errs))
 
 
 if __name__ == "__main__":

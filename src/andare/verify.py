@@ -10,7 +10,7 @@ from pathlib import Path
 def detect_verify_command(project_root: Path, rel_path: str) -> list[str] | None:
     """Choose a fast compile check matching the project toolchain."""
     if (project_root / "pom.xml").is_file():
-        return ["mvn", "-q", "test-compile"]
+        return ["mvn", "-B", "--no-transfer-progress", "test-compile"]
     if (project_root / "gradlew").is_file():
         return ["./gradlew", "-q", "compileJava"]
     if rel_path.endswith(".py"):
@@ -18,9 +18,37 @@ def detect_verify_command(project_root: Path, rel_path: str) -> list[str] | None
     return None
 
 
+def _is_maven_boilerplate(line: str) -> bool:
+    trimmed = line.strip()
+    if trimmed in ("[ERROR]", "[INFO]", "[WARNING]"):
+        return True
+    without_tag = trimmed
+    for tag in ("[ERROR]", "[INFO]", "[WARNING]"):
+        if without_tag.startswith(tag):
+            without_tag = without_tag[len(tag) :].strip()
+            break
+    if not without_tag or set(without_tag) <= {"-", "="}:
+        return True
+    boilerplate_markers = (
+        "scanning for projects",
+        "compilation error :",
+        "compilation error:",
+        "failed to execute goal",
+        "-> [help",
+        "to see the full stack trace",
+        "re-run maven",
+        "for more information",
+    )
+    lower = without_tag.lower()
+    return any(marker in lower for marker in boilerplate_markers)
+
+
 def extract_top_errors(output: str, limit: int = 5) -> list[str]:
     """Return up to `limit` high-signal compiler error lines from build output."""
-    lines = [line.rstrip() for line in output.replace("\r\n", "\n").splitlines() if line.strip()]
+    raw_lines = [line.rstrip() for line in output.replace("\r\n", "\n").splitlines() if line.strip()]
+    lines = [line for line in raw_lines if not _is_maven_boilerplate(line)]
+    if not lines:
+        lines = raw_lines
     if not lines:
         return ["Verification command failed with no output."]
 
@@ -29,10 +57,12 @@ def extract_top_errors(output: str, limit: int = 5) -> list[str]:
     for line in lines:
         lower = line.lower()
         is_compiler_err = (
-            "[error]" in lower
-            and (".java:" in lower or "error:" in lower or "cannot find symbol" in lower)
-        ) or (
-            "error:" in lower or "syntaxerror" in lower or "indentationerror" in lower
+            ".java:" in lower
+            or ":[" in lower
+            or "cannot find symbol" in lower
+            or "error:" in lower
+            or "syntaxerror" in lower
+            or "indentationerror" in lower
         ) or (
             line.strip().startswith(("symbol:", "location:")) and prioritized
         )
@@ -41,6 +71,8 @@ def extract_top_errors(output: str, limit: int = 5) -> list[str]:
             prioritized.append(line)
             if len(prioritized) >= limit:
                 return prioritized
+    if prioritized:
+        return prioritized[:limit]
 
     tail: list[str] = []
     for line in lines:

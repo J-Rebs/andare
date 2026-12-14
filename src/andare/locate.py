@@ -117,7 +117,10 @@ def _pick_file(
                 "role": "system",
                 "content": (
                     "Pick the ONE targetFile whose summary and [switch; commands: ...] best match "
-                    "where the coding task belongs. Output JSON only matching the schema."
+                    "where the coding task belongs. "
+                    "If the task adds a slash command (like `/foo`), prefer the entry tagged with "
+                    "`[switch; commands: /...]` over a plain `[switch]`. "
+                    "Output JSON only matching the schema."
                 ),
             },
             {"role": "user", "content": f"Task: {task}\n\nFiles:\n" + "\n".join(bullets)},
@@ -150,6 +153,8 @@ def _pick_chunk(
                 "role": "system",
                 "content": (
                     "Pick the ONE chunkRange whose summary and [switch; commands: ...] match where the task belongs. "
+                    "If the task adds a slash command (like `/foo`), prefer the entry tagged with "
+                    "`[switch; commands: /...]` over a plain `[switch]`. "
                     "Output JSON only matching the schema."
                 ),
             },
