@@ -220,3 +220,28 @@ A chronological benchmark log tracking local model accuracy, latency, token thro
 3. **New bottleneck discovered — `PreToolUse` hard-deny (`>250L`) collides with full-file UI rewrites (`>60%` rule):** Denying full `read_file` on `260–551L` views forced batched `andare_read_symbol` outputs (`59.6 KB`) to spill to `.system_generated/steps/*/output.txt`, causing double-numbered `read_file` re-ingestion (`-19,599` chars) and `2` extra planning turns (`9,152` uncached in + `1,276` out). Fix: raise `largeFileLineThreshold` to `400–500L` (or permit full `read_file` once a file is outlined / when `>60%` is needed) and keep `andare_read_symbol` batches under `~10–12 KB` so they stay inline.
 4. **Single-turn plan+execute sessions defer `/compact` nudges:** Because `PreInvocation` only fires on user turns, an `88`-step single-turn session climbed to `109,122` tokens peak context before receiving the `/compact` prompt at step `89`.
 
+
+
+---
+
+## 2026-12-14 — Autonomous CLI Plan Execution (`andare exec`) with `Ministral-3-3B` `[blog-topic]`
+
+- **Capabilities added**: Full JSON/Markdown plan executor (`./andare exec`), deterministic targeting (`--file`, `--symbol`, `--lines`, `--search`), `replace_window` for small symbol targets, deterministic `replace`/`create`/`delete`/`command` steps, atomic pre-run backups (`--dry-run`, `--rollback-on-fail`, `--resume`, `--background`), cross-file final-verify repair, local `./andare plan` generator, and zero-LLM CLI subcommands (`outline`, `read`, `search`, `run`).
+- **Live benchmark task**: 3-step multi-file Python feature plan in a temporary repo (`179L` `src/router.py` + `src/config.py` + `tests/test_router.py`), executed end-to-end by `Ministral-3-3B` (`num_ctx=8192`, `think=false`):
+  1. `create src/slugs.py` — generate `slugify(text: str) -> str` from scratch (`py_compile` verified).
+  2. `replace src/config.py` — deterministic version bump `1.0.0` → `1.1.0` (`0` LLM calls).
+  3. `edit src/router.py#dispatch_command` — wire `/slug` command with `context: ["src/slugs.py:slugify"]`.
+  4. Final verification: `PYTHONPATH=. python3 -m unittest discover -s tests -v`.
+
+### Before vs. After Optimization (`Ministral-3-3B` Live Runs)
+
+| Run / Optimization | Wall Time | Local LLM Calls | Local Tokens (In / Out) | Final Verify | Est. Remote Token Savings | Notes |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| **Baseline (`pick_anchor` + 4-line pre-symbol context)** | `55.2s` | `3` | `1,319` / `218` | **FAIL** (`test_router`) | `~66%` | `pick_anchor` anchored `INSERT_BEFORE` above `def`, duplicating `dispatch_command` |
+| **Tight symbol window + `ENV=` fix + `unittest` trace filter** | `35.5s` | `7` (`3` repairs) | `6,422` / `420` | **FAIL** (`ImportError`) | `~58%` | `INSERT_BEFORE L166` still duplicated `def`; `unittest/loader.py` frames hid real syntax error |
+| **Final (`replace_window` on `symbol <=60L` + filtered tracebacks)** | **`9.97s`** | **`2`** (`0` repairs) | **`832` / `183`** | **PASS (1st shot)** | **`71%`** (`2,210` → `650` tok) | `step-1` (`3.98s`), `step-2` (`0.03s`, `0` LLM), `step-3` (`5.88s`), `unittest` (`0.07s`) |
+
+### Key Findings
+1. **71% remote token reduction on a 3-step plan (`2,210` → `650` tokens), higher on larger repos:** Handing a compact `plan.json` to `./andare exec` and returning a compact `report.json` avoids remote file ingestion, multi-turn edit diffs, and raw test logs—executing in **`9.97s`** on 8 GB Apple Silicon with only **`2` local LLM calls**.
+2. **`replace_window` eliminates duplicate-function bugs on small symbols:** When `symbol` spans `<= 60` lines, skipping `pick_anchor` and replacing the exact symbol window (`REPLACE_LINES L166-L170`) cuts both latency (`55.2s` → `9.97s`) and LLM calls (`3` → `2`), while eliminating `INSERT_BEFORE def` duplication.
+3. **Test-runner traceback filtering is essential for local repair:** Filtering `/unittest/` and `/importlib/` frames out of `extract_top_errors` ensures real `SyntaxError`/`IndentationError` lines and project file paths stay inside the 5-line repair budget.

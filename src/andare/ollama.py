@@ -78,8 +78,17 @@ def parse_json_relaxed(text: str) -> dict | None:
 class OllamaClient:
     """Stdlib-only Ollama `/api/tags` and `/api/chat` client."""
 
-    def __init__(self, base_url: str = DEFAULT_BASE_URL) -> None:
+    def __init__(
+        self,
+        base_url: str = DEFAULT_BASE_URL,
+        *,
+        num_ctx: int = 8192,
+        think: bool = False,
+    ) -> None:
         self.base_url = base_url.rstrip("/")
+        self.num_ctx = int(num_ctx)
+        self.think = bool(think)
+        self._no_think_models: set[str] = set()
 
     def list_models(self) -> list[str]:
         req = urllib.request.Request(f"{self.base_url}/api/tags", method="GET")
@@ -96,35 +105,52 @@ class OllamaClient:
         format_schema: dict | None = None,
         max_tokens: int = 512,
         temperature: float = 0.1,
+        num_ctx: int | None = None,
+        think: bool | None = None,
     ) -> ChatResult:
-        payload: dict = {
-            "model": model,
-            "messages": messages,
-            "stream": False,
-            "keep_alive": "15m",
-            "options": {
-                "num_ctx": 4096,
-                "temperature": temperature,
-                "num_predict": max_tokens,
-                "repeat_penalty": 1.2 if format_schema is not None else 1.15,
-            },
-        }
-        if format_schema is not None:
-            payload["format"] = format_schema
+        effective_ctx = self.num_ctx if num_ctx is None else int(num_ctx)
+        effective_think = self.think if think is None else bool(think)
 
-        body = json.dumps(payload).encode("utf-8")
-        req = urllib.request.Request(
-            f"{self.base_url}/api/chat",
-            data=body,
-            headers={"Content-Type": "application/json"},
-            method="POST",
-        )
-        try:
-            with urllib.request.urlopen(req, timeout=300) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
-        except urllib.error.HTTPError as exc:
-            err_body = exc.read().decode("utf-8", errors="replace")
-            raise RuntimeError(f"Ollama HTTP {exc.code}: {err_body}") from exc
+        def _build_payload(include_think: bool) -> bytes:
+            payload: dict = {
+                "model": model,
+                "messages": messages,
+                "stream": False,
+                "keep_alive": "15m",
+                "options": {
+                    "num_ctx": effective_ctx,
+                    "temperature": temperature,
+                    "num_predict": max_tokens,
+                    "repeat_penalty": 1.2 if format_schema is not None else 1.15,
+                },
+            }
+            if format_schema is not None:
+                payload["format"] = format_schema
+            if include_think:
+                payload["think"] = False
+            return json.dumps(payload).encode("utf-8")
+
+        send_think_false = (not effective_think) and (model not in self._no_think_models)
+        for attempt in range(2):
+            body = _build_payload(send_think_false)
+            req = urllib.request.Request(
+                f"{self.base_url}/api/chat",
+                data=body,
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=300) as resp:
+                    data = json.loads(resp.read().decode("utf-8"))
+                break
+            except urllib.error.HTTPError as exc:
+                err_body = exc.read().decode("utf-8", errors="replace")
+                exc.close()
+                if attempt == 0 and send_think_false and exc.code == 400 and "think" in err_body.lower():
+                    self._no_think_models.add(model)
+                    send_think_false = False
+                    continue
+                raise RuntimeError(f"Ollama HTTP {exc.code}: {err_body}") from exc
 
         msg = data.get("message") or {}
         content = msg.get("content") or ""
