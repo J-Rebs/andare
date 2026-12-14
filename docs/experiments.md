@@ -82,3 +82,10 @@ A chronological benchmark log tracking local model accuracy, latency, token thro
   1. Add `".swift"` to `SUPPORTED_EXTS` in `src/andare/index.py`.
   2. Add `scripts/build.sh` / `Package.swift` auto-detection to `detect_verify_command` in `src/andare/verify.py`.
 
+### Follow-Up Re-Assessment (Post-Swift Upgrade & Ecco Model Update)
+- **Calls across follow-up turns** (adding Swift support to `andare`, removing Qwen from `ecco`, updating docs/cask/release): **`0` `andare` MCP calls -> `0` additional tokens saved (`0%` cumulative real-world savings across the entire Ecco v2 session)**.
+- **Why it still saved `0` tokens even after adding Swift support:**
+  1. **Modular file sizes & multi-file scope:** In Ecco v2, `14` of `16` Swift files are `49–252` lines (`ModelCatalog.swift` is `94` lines; only `ChatView.swift` at `378L` and `AppViewModel.swift` at `429L` exceed `300L`), and removing Qwen was a coordinated 4-file edit (`ModelCatalog.swift`, `SPEC.md`, `README.md`, `main.swift`) — well below the `>300`-line single-file threshold where local delegation beats built-in `read_file`/`edit_file`.
+  2. **Live MCP process reload boundary:** Any `andare` MCP subprocess started earlier in the session holds pre-Swift Python modules in memory until reloaded/restarted.
+  3. **Clear ROI boundary discovered:** `andare` MCP delivers huge measured savings (**89%–98%**) on **large, unfamiliar single files (`>300–1,800+` lines)** and **verbose >100-line logs**, and **0% savings** on greenfield scaffolding, small modular files (`<250L`), or multi-file doc+code edits.
+
